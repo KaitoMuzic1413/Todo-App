@@ -3,6 +3,7 @@ import Attachment from '../models/Attachment.js';
 import Task from '../models/Task.js';
 import { checkAttachmentQuota } from '../utils/premium.js';
 import { validateFileSignature } from '../utils/fileValidation.js';
+import { buildArchivePatch, buildRestorePatch, buildTrashPatch, DELETE_REASON } from '../utils/deletion.js';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_TYPES = /^(image\/(jpeg|png|gif|webp|bmp|svg\+xml|heic|heif|avif)|audio\/(mpeg|wav|x-wav|ogg|aac|mp4|opus|flac|x-flac|x-ms-wma|midi|x-midi)|application\/(pdf|rtf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)|vnd\.ms-excel|vnd\.ms-powerpoint|json|xml)|text\/(plain|markdown|x-markdown|csv|xml))$/i;
@@ -23,21 +24,16 @@ export const cleanupExpiredTrashAttachments = async () => {
       try {
         await Attachment.collection.dropIndex('deletedAt_1');
       } catch (error) {
-        if (error.code !== 27 && error.codeName !== 'IndexNotFound') throw error;
+        if (error.code !== 27 && error.code !== 26 && error.codeName !== 'IndexNotFound' && error.codeName !== 'NamespaceNotFound') throw error;
       }
       legacyAttachmentTtlIndexRemoved = true;
     }
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const expired = await Attachment.find({ isDeleted: true, deletedAt: { $lte: cutoff } }).select('_id fileId');
-    if (!expired.length) return 0;
-
-    const bucket = getBucket();
-    const results = await Promise.allSettled(expired.map(({ fileId }) => bucket.delete(fileId)));
-    const successfullyDeletedIds = expired
-      .filter((_, index) => results[index].status === 'fulfilled')
-      .map(({ _id }) => _id);
-    if (successfullyDeletedIds.length) await Attachment.deleteMany({ _id: { $in: successfullyDeletedIds } });
-    return successfullyDeletedIds.length;
+    const result = await Attachment.updateMany(
+      { isDeleted: true, archivedAt: null, deletedAt: { $lte: cutoff } },
+      { $set: { archivedAt: new Date() } }
+    );
+    return result.modifiedCount || 0;
   } catch (error) {
     console.error('Expired attachment cleanup error:', error);
     return 0;
@@ -50,15 +46,11 @@ const getBucket = () => {
 };
 
 export const deleteAttachmentRecords = async ({ taskId, ownerId }) => {
-  const attachments = await Attachment.find({ taskId, ownerId }).select('fileId');
-
-  if (mongoose.connection.readyState === 1 && attachments.length > 0) {
-    const bucket = getBucket();
-    await Promise.allSettled(attachments.map(({ fileId }) => bucket.delete(fileId)));
-  }
-
-  const result = await Attachment.deleteMany({ taskId, ownerId });
-  return result.deletedCount || 0;
+  const result = await Attachment.updateMany(
+    { taskId, ownerId, isDeleted: true, archivedAt: null },
+    { $set: { archivedAt: new Date() } }
+  );
+  return result.modifiedCount || 0;
 };
 
 export const uploadAttachment = async (req, res) => {
@@ -133,6 +125,16 @@ export const uploadAttachment = async (req, res) => {
       size: file.size,
     });
 
+    if (taskId) {
+      const stillActive = await Task.exists({ _id: taskId, userId: ownerId, isDeleted: false });
+      if (!stillActive) {
+        attachment.isDeleted = true;
+        attachment.deletedReason = DELETE_REASON.PARENT;
+        attachment.deletedAt = new Date();
+        await attachment.save();
+      }
+    }
+
     return res.status(201).json({ attachment });
   } catch (error) {
     console.error('Create upload URL error:', error);
@@ -153,7 +155,7 @@ export const listAttachments = async (req, res) => {
 
 export const listTrashAttachments = async (req, res) => {
   try {
-    const attachments = await Attachment.find({ ownerId: getOwnerId(req), isDeleted: true })
+    const attachments = await Attachment.find({ ownerId: getOwnerId(req), isDeleted: true, archivedAt: null })
       .sort({ deletedAt: -1 });
     return res.status(200).json(attachments);
   } catch (error) {
@@ -171,8 +173,7 @@ export const deleteAttachment = async (req, res) => {
     });
     if (!attachment) return res.status(404).json({ message: 'Attachment not found.' });
 
-    attachment.isDeleted = true;
-    attachment.deletedAt = new Date();
+    Object.assign(attachment, buildTrashPatch({ reason: DELETE_REASON.MANUAL }));
     await attachment.save();
     return res.status(200).json({ message: 'Attachment moved to trash.' });
   } catch (error) {
@@ -208,20 +209,28 @@ export const updateAttachment = async (req, res) => {
 
 export const restoreAttachment = async (req, res) => {
   try {
+    const ownerId = getOwnerId(req);
     const attachment = await Attachment.findOne({
       _id: req.params.id,
-      ownerId: getOwnerId(req),
+      ownerId,
       isDeleted: true,
+      archivedAt: null,
     });
     if (!attachment) return res.status(404).json({ message: 'Attachment not found.' });
 
     if (attachment.taskId) {
-      const task = await Task.exists({ _id: attachment.taskId, userId: getOwnerId(req), isDeleted: false });
-      if (!task) return res.status(409).json({ message: 'Restore the parent task first.' });
+      const task = await Task.findOne({ _id: attachment.taskId, userId: ownerId })
+        .select('isDeleted archivedAt')
+        .lean();
+      if (!task || task.archivedAt) {
+        return res.status(409).json({ code: 'PARENT_TASK_ARCHIVED', message: 'The parent task is no longer available.' });
+      }
+      if (task.isDeleted) {
+        return res.status(409).json({ code: 'PARENT_TASK_TRASHED', message: 'Restore the parent task first.' });
+      }
     }
 
-    attachment.isDeleted = false;
-    attachment.deletedAt = null;
+    Object.assign(attachment, buildRestorePatch());
     await attachment.save();
     return res.status(200).json({ message: 'Attachment restored.' });
   } catch (error) {
@@ -236,12 +245,13 @@ export const deleteAttachmentPermanently = async (req, res) => {
       _id: req.params.id,
       ownerId: getOwnerId(req),
       isDeleted: true,
+      archivedAt: null,
     });
     if (!attachment) return res.status(404).json({ message: 'Attachment not found.' });
 
-    await Promise.allSettled([getBucket().delete(attachment.fileId)]);
-    await attachment.deleteOne();
-    return res.status(200).json({ message: 'Attachment permanently deleted.' });
+    Object.assign(attachment, buildArchivePatch({ reason: attachment.deletedReason || DELETE_REASON.MANUAL }));
+    await attachment.save();
+    return res.status(200).json({ message: 'Attachment archived.' });
   } catch (error) {
     console.error('Permanent attachment deletion error:', error);
     return res.status(500).json({ message: 'Unable to permanently delete attachment.' });
@@ -250,11 +260,11 @@ export const deleteAttachmentPermanently = async (req, res) => {
 
 export const clearTrashAttachments = async (req, res) => {
   try {
-    const attachments = await Attachment.find({ ownerId: getOwnerId(req), isDeleted: true }).select('fileId');
-    const bucket = getBucket();
-    await Promise.allSettled(attachments.map(({ fileId }) => bucket.delete(fileId)));
-    const result = await Attachment.deleteMany({ ownerId: getOwnerId(req), isDeleted: true });
-    return res.status(200).json({ message: 'Deleted files cleared.', deletedCount: result.deletedCount || 0 });
+    const result = await Attachment.updateMany(
+      { ownerId: getOwnerId(req), isDeleted: true, archivedAt: null },
+      { $set: { archivedAt: new Date() } }
+    );
+    return res.status(200).json({ message: 'Deleted files cleared.', deletedCount: result.modifiedCount || 0 });
   } catch (error) {
     console.error('Clear deleted attachments error:', error);
     return res.status(500).json({ message: 'Unable to clear deleted files.' });
@@ -263,7 +273,12 @@ export const clearTrashAttachments = async (req, res) => {
 
 export const downloadAttachment = async (req, res) => {
   try {
-    const attachment = await Attachment.findOne({ _id: req.params.id, ownerId: getOwnerId(req) });
+    const attachment = await Attachment.findOne({
+      _id: req.params.id,
+      ownerId: getOwnerId(req),
+      isDeleted: false,
+      archivedAt: null,
+    });
     if (!attachment) return res.status(404).json({ message: 'Attachment not found.' });
 
     const bucket = getBucket();

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
-import { Settings2, Palette, Check, Globe, Moon, Sun, ShieldCheck, Pencil, X, Camera, LogOut } from 'lucide-react';
+import { Settings2, Palette, Check, Globe, Moon, Sun, ShieldCheck, ShieldAlert, Pencil, X, Camera, LogOut } from 'lucide-react';
 import { toast } from 'sonner';
 import { LayoutShell } from '@/components/LayoutShell';
 import { Link } from 'react-router-dom';
-import { fetchCurrentUser, logoutUser, updateUserAvatar, updateUserProfile } from '@/lib/api';
+import { deactivateAccount, fetchCurrentUser, logoutUser, updateUserAvatar, updateUserProfile } from '@/lib/api';
 import PushNotificationSettings from '@/components/PushNotificationSettings';
 import { useLanguage } from '@/lib/i18n';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
@@ -18,6 +18,18 @@ const getStoredUser = () => {
   }
 };
 
+const clearLocalSession = () => {
+  [
+    'todo-user',
+    'todo-user-email',
+    'token',
+    'accessToken',
+    'user',
+    'todo-legal-accepted-version',
+  ].forEach((key) => localStorage.removeItem(key));
+  sessionStorage.clear();
+};
+
 const SettingsPage = () => {
   const { t, language, setLanguage } = useLanguage();
   const navigate = useNavigate();
@@ -27,6 +39,9 @@ const SettingsPage = () => {
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [isDeactivateStep, setIsDeactivateStep] = useState(false);
+  const [deactivateConfirmation, setDeactivateConfirmation] = useState('');
+  const [isDeactivating, setIsDeactivating] = useState(false);
   const avatarInputRef = useRef(null);
   const { preferences, hasLoadedPreferences, savePreferences } = useUserPreferences(currentUser?._id);
   const selectedAccent = hasLoadedPreferences ? preferences.accent : (localStorage.getItem('todo-accent') || 'violet');
@@ -55,14 +70,31 @@ const SettingsPage = () => {
     } catch {
       // The local session is cleared even if the server is unreachable.
     }
-    localStorage.removeItem('todo-user');
-    localStorage.removeItem('todo-user-email');
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    localStorage.removeItem('todo-legal-accepted-version');
-    sessionStorage.clear();
-    window.dispatchEvent(new Event('todo-auth-changed'));
+    clearLocalSession();
+    window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason: 'logout' } }));
     navigate('/signin', { replace: true });
+  };
+
+  const handleDeactivateAccount = async () => {
+    if (!currentUser?._id || deactivateConfirmation.trim().toLowerCase() !== currentUser.email?.toLowerCase()) {
+      toast.error(t.deactivateAccountHint);
+      return;
+    }
+
+    try {
+      setIsDeactivating(true);
+      await deactivateAccount();
+      clearLocalSession();
+      window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason: 'deactivated' } }));
+      navigate('/signin', { replace: true, state: { accountDeactivated: true } });
+      toast.success(t.accountDeactivated);
+    } catch (error) {
+      if (error.response?.data?.code !== 'ACCOUNT_DEACTIVATED') {
+        toast.error(error.response?.data?.message || t.deactivateAccountFailed);
+      }
+    } finally {
+      setIsDeactivating(false);
+    }
   };
 
   const handleAvatarChange = async (event) => {
@@ -374,6 +406,57 @@ const SettingsPage = () => {
           </section>
 
           <PushNotificationSettings />
+
+          <section className='lg:col-span-2 rounded-3xl border border-rose-200/80 bg-white/85 p-6 shadow-[0_16px_44px_rgba(15,23,42,0.08)] dark:border-rose-900/50 dark:bg-slate-900/75'>
+            <div className='flex items-center gap-3'>
+              <span className='flex h-10 w-10 items-center justify-center rounded-3xl bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300'><ShieldAlert className='h-5 w-5' /></span>
+              <h2 className='text-lg font-semibold text-slate-900 dark:text-white'>{t.accountDangerTitle}</h2>
+            </div>
+            <p className='mt-3 text-sm text-slate-600 dark:text-slate-300'>{t.accountDangerDescription}</p>
+            {isDeactivateStep ? (
+              <div className='mt-4 space-y-3'>
+                <label className='block text-sm font-medium text-slate-700 dark:text-slate-200' htmlFor='deactivate-confirm'>
+                  {t.deactivateAccountHint}
+                </label>
+                <input
+                  id='deactivate-confirm'
+                  type='email'
+                  value={deactivateConfirmation}
+                  onChange={(event) => setDeactivateConfirmation(event.target.value)}
+                  placeholder={currentUser?.email}
+                  className='w-full rounded-3xl border border-slate-200 bg-white px-4 py-2 text-sm text-slate-800 outline-none transition focus:border-rose-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                />
+                <div className='flex flex-wrap gap-2'>
+                  <button
+                    type='button'
+                    onClick={() => void handleDeactivateAccount()}
+                    disabled={isDeactivating}
+                    className='cursor-pointer rounded-3xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-wait disabled:opacity-60'
+                  >
+                    {t.deactivateAccountConfirm}
+                  </button>
+                  <button
+                    type='button'
+                    onClick={() => {
+                      setIsDeactivateStep(false);
+                      setDeactivateConfirmation('');
+                    }}
+                    className='cursor-pointer rounded-3xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                  >
+                    {t.cancel || 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type='button'
+                onClick={() => setIsDeactivateStep(true)}
+                className='mt-4 cursor-pointer rounded-3xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-600 transition hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-500/10 dark:text-rose-200'
+              >
+                {t.deactivateAccount}
+              </button>
+            )}
+          </section>
 
           <section className='lg:col-span-2 rounded-3xl border border-slate-200/80 bg-white/85 p-6 shadow-[0_16px_44px_rgba(15,23,42,0.08)] dark:border-slate-800 dark:bg-slate-900/75'>
             <h2 className='text-lg font-semibold text-slate-900 dark:text-white'>{t.legalPolicies}</h2>

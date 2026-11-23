@@ -5,6 +5,7 @@ import {
   logout,
   refreshSession,
   register,
+  restoreAccount,
   resendVerificationEmail,
   resetPassword,
   verifyEmail,
@@ -21,6 +22,7 @@ const router = express.Router();
 
 router.post('/register', authRateLimiter, register);
 router.post('/login', loginRateLimiter, login);
+router.post('/restore-account', loginRateLimiter, restoreAccount);
 router.post('/logout', logout);
 router.post('/refresh', authRateLimiter, refreshSession);
 router.post('/forgot-password', passwordResetRateLimiter, forgotPassword);

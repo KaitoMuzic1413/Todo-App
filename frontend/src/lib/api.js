@@ -17,9 +17,10 @@ const AUTH_PATHS_WITHOUT_REFRESH = [
   '/auth/reset-password',
   '/auth/verify-email',
   '/auth/resend-verification',
+  '/auth/restore-account',
 ];
 
-const clearStoredSession = () => {
+const clearStoredSession = (reason) => {
   [
     'todo-user',
     'todo-user-email',
@@ -30,8 +31,8 @@ const clearStoredSession = () => {
   sessionStorage.clear();
 
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event('todo-auth-changed'));
-    window.dispatchEvent(new Event('todo-auth-expired'));
+    window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason } }));
+    window.dispatchEvent(new CustomEvent('todo-auth-expired', { detail: { reason } }));
 
     if (!window.location.pathname.includes('/signin')) {
       window.location.href = '/signin';
@@ -115,6 +116,11 @@ api.interceptors.response.use(
     const requestUrl = error.config?.url || '';
     const isAuthEndpoint = AUTH_PATHS_WITHOUT_REFRESH.some((path) => requestUrl.includes(path));
 
+    if (error.response?.data?.code === 'ACCOUNT_DEACTIVATED') {
+      clearStoredSession('deactivated');
+      return Promise.reject(error);
+    }
+
     if (status === 401 && !isAuthEndpoint) {
       const retried = Boolean(error.config?.__retriedAfterRefresh);
       if (!retried && !requestUrl.includes('/auth/')) {
@@ -150,6 +156,8 @@ export const verifyResetOtp = (email, otp) => api.post('/auth/verify-reset-otp',
 export const resetPassword = (email, otp, newPassword, name) => api.post('/auth/reset-password', { email, otp, newPassword, ...(name ? { name } : {}) });
 
 export const logoutUser = () => api.post('/auth/logout');
+export const restoreAccount = (email, password) => api.post('/auth/restore-account', { email, password });
+export const deactivateAccount = () => api.delete('/users/account');
 
 export const verifyEmail = (token, email) => api.get('/auth/verify-email', { params: { token, email } });
 
@@ -198,6 +206,19 @@ export const saveCalendarNote = (dateKey, content, merges) =>
     ...(content !== undefined ? { content } : {}),
     ...(merges !== undefined ? { merges } : {}),
   });
+
+export const fetchTimetable = () => api.get('/timetable');
+
+export const saveTimetableSettings = (settings) => api.put('/timetable/settings', settings);
+
+export const createTimetableSubject = (payload) => api.post('/timetable/subjects', payload);
+
+export const updateTimetableSubject = (subjectId, payload) => api.put(`/timetable/subjects/${subjectId}`, payload);
+
+export const deleteTimetableSubject = (subjectId) => api.delete(`/timetable/subjects/${subjectId}`);
+
+export const copyTimetableDay = (fromDayOfWeek, toDayOfWeek) =>
+  api.post('/timetable/subjects/copy-day', { fromDayOfWeek, toDayOfWeek });
 
 export const createTask = ({ userId, title, contentType, content, items, important, parentTaskId, startAt, dueAt, estimatedMinutes, timeZone, createdFromCalendar }) => api.post('/tasks', {
   userId,

@@ -1,8 +1,10 @@
-import { createTask, deleteTask, toggleTaskStatus, updateTask } from './api';
-import { insertTaskTree, removeTaskTree, updateTaskTree } from './offlineTaskTree';
+import { createTask, deleteTask, restoreTask, toggleTaskStatus, updateTask } from './api';
+import { collectTaskSubtree, insertTaskTree, removeTaskTree, updateTaskTree } from './offlineTaskTree';
 
 const CACHE_PREFIX = 'kaito-offline-tasks-v1';
 const OUTBOX_PREFIX = 'kaito-offline-outbox-v1';
+const TRASH_PREFIX = 'kaito-offline-trash-v1';
+const MAX_OPERATION_ATTEMPTS = 5;
 
 const readJson = (key, fallback) => {
   try {
@@ -23,6 +25,15 @@ const writeJson = (key, value) => {
 
 const cacheKey = (userId, contentType) => `${CACHE_PREFIX}:${userId}:${contentType || 'task'}`;
 const outboxKey = (userId) => `${OUTBOX_PREFIX}:${userId}`;
+const trashKey = (userId) => `${TRASH_PREFIX}:${userId}`;
+
+const readTrash = (userId) => {
+  if (!userId) return [];
+  const entries = readJson(trashKey(userId), []);
+  return Array.isArray(entries) ? entries : [];
+};
+
+const writeTrash = (userId, entries) => writeJson(trashKey(userId), entries);
 
 export const offlineTaskId = () => (
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -54,7 +65,30 @@ export const cacheUpdatedTask = (userId, contentType, task) => {
 };
 
 export const cacheDeletedTask = (userId, contentType, taskId) => {
-  writeCachedTasks(userId, contentType, removeTaskTree(readCachedTasks(userId, contentType), taskId));
+  const cached = readCachedTasks(userId, contentType);
+  const snapshots = collectTaskSubtree(cached, taskId).map((task) => ({
+    ...task,
+    __offlineTrashedAt: new Date().toISOString(),
+  }));
+  if (snapshots.length) {
+    const existing = readTrash(userId).filter((task) => !snapshots.some((item) => item._id === task._id));
+    writeTrash(userId, [...snapshots, ...existing]);
+  }
+  writeCachedTasks(userId, contentType, removeTaskTree(cached, taskId));
+};
+
+export const restoreCachedTask = (userId, contentType, taskId) => {
+  const trashed = readTrash(userId);
+  const snapshot = trashed.find((task) => task._id === taskId);
+  if (!snapshot) return null;
+  const task = { ...snapshot };
+  delete task.__offlineTrashedAt;
+  writeTrash(userId, trashed.filter((item) => item._id !== taskId));
+  writeCachedTasks(userId, contentType, insertTaskTree(readCachedTasks(userId, contentType), task));
+  if (!taskId.startsWith('offline-')) {
+    enqueueOfflineOperation(userId, { type: 'restore', taskId, contentType });
+  }
+  return task;
 };
 
 export const cacheReplacedTaskId = (userId, contentType, temporaryId, task) => {
@@ -156,18 +190,30 @@ export const flushOfflineOperations = async (userId) => {
         } else if (operation.type === 'delete') {
           if (!taskId?.startsWith('offline-')) await deleteTask(taskId, userId);
           if (taskId) cacheDeletedTask(userId, contentType, taskId);
+        } else if (operation.type === 'restore') {
+          if (!taskId?.startsWith('offline-')) {
+            const response = await restoreTask(taskId, userId);
+            if (response.data?.task) cacheUpdatedTask(userId, contentType, response.data.task);
+          }
         }
         remaining.shift();
         processed += 1;
         writeOutbox(userId, remaining);
       } catch (error) {
-        if (error?.response) {
-          remaining.shift();
-          failed += 1;
+        const status = error?.response?.status;
+        const isRetryable = !error?.response || status === 408 || status === 429 || status >= 500;
+        const attempts = (operation.attempts || 0) + 1;
+
+        if (isRetryable && attempts < MAX_OPERATION_ATTEMPTS) {
+          remaining[0] = { ...operation, attempts };
           writeOutbox(userId, remaining);
-          continue;
+          break;
         }
-        break;
+
+        remaining.shift();
+        failed += 1;
+        writeOutbox(userId, remaining);
+        if (!error?.response) break;
       }
     }
   } finally {

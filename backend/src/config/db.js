@@ -1,6 +1,17 @@
+import dns from "node:dns";
 import mongoose from "mongoose";
 
 let connectionPromise = null;
+
+const PUBLIC_DNS_SERVERS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+const DNS_FAILURE_CODES = new Set([
+    "EREFUSED",
+    "ETIMEOUT",
+    "ENOTFOUND",
+    "ENODATA",
+    "ESERVFAIL",
+    "EAI_AGAIN",
+]);
 
 const getDatabaseName = () => (
     mongoose.connection.name
@@ -9,6 +20,63 @@ const getDatabaseName = () => (
 );
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const lookupWithFallback = async (type, hostname) => {
+    try {
+        return await dns.promises[type](hostname);
+    } catch (error) {
+        if (!DNS_FAILURE_CODES.has(error?.code)) {
+            throw error;
+        }
+
+        const resolver = new dns.promises.Resolver();
+        resolver.setServers(PUBLIC_DNS_SERVERS);
+        const result = await resolver[type](hostname);
+        console.warn(`MongoDB DNS fallback used for ${hostname} (${type}).`);
+        return result;
+    }
+};
+
+const resolveMongoUri = async (uri) => {
+    if (!uri.startsWith("mongodb+srv://")) {
+        return uri;
+    }
+
+    const parsed = new URL(uri);
+    const srvName = `_mongodb._tcp.${parsed.hostname}`;
+    const records = await lookupWithFallback("resolveSrv", srvName);
+    if (records.length === 0) {
+        throw new Error(`No MongoDB SRV records found for ${srvName}.`);
+    }
+
+    let txtRecords = [];
+    try {
+        txtRecords = await lookupWithFallback("resolveTxt", parsed.hostname);
+    } catch (error) {
+        console.warn(`MongoDB TXT lookup skipped for ${parsed.hostname}: ${error.message}`);
+    }
+
+    const query = new URLSearchParams(parsed.search);
+    for (const parts of txtRecords) {
+        for (const [key, value] of new URLSearchParams(parts.join(""))) {
+            if (!query.has(key)) {
+                query.set(key, value);
+            }
+        }
+    }
+
+    if (!query.has("tls") && !query.has("ssl")) {
+        query.set("tls", "true");
+    }
+
+    const hosts = records.map(({ name, port }) => `${name}:${port}`).join(",");
+    const credentials = parsed.username
+        ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ""}@`
+        : "";
+    const search = query.toString();
+
+    return `mongodb://${credentials}${hosts}${parsed.pathname || "/"}${search ? `?${search}` : ""}`;
+};
 
 // A lossy network path (e.g. Wi-Fi to MongoDB Atlas) can stall the TLS
 // handshake. Fail those sockets quickly (connectTimeoutMS) and let the
@@ -34,8 +102,8 @@ export const connectDB = async () => {
     // Share a single in-flight connection attempt so concurrent requests
     // (startup, health checks, API calls) cannot open duplicate connections.
     if (!connectionPromise) {
-        connectionPromise = mongoose
-            .connect(process.env.MONGODB_CONNECTIONSTRING, CONNECTION_OPTIONS)
+        connectionPromise = resolveMongoUri(process.env.MONGODB_CONNECTIONSTRING)
+            .then((uri) => mongoose.connect(uri, CONNECTION_OPTIONS))
             .then(() => {
                 console.log(`MongoDB connected successfully (database: ${getDatabaseName()})`);
                 return mongoose;

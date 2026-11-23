@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { insertTaskTree, removeTaskTree, updateTaskTree } from '../src/lib/offlineTaskTree.js';
+import { collectTaskSubtree, insertTaskTree, removeTaskTree, updateTaskTree } from '../src/lib/offlineTaskTree.js';
 
 const baseTasks = () => ([
   { _id: 'parent-a', title: 'A', subtasks: [{ _id: 'child-a1', title: 'A1', status: 'active' }] },
@@ -24,6 +24,25 @@ test('updates tasks nested below the top level', () => {
   const next = updateTaskTree(baseTasks(), 'child-a1', (task) => ({ ...task, status: 'complete' }));
   assert.equal(next[0].subtasks[0].status, 'complete');
   assert.equal(baseTasks()[0].subtasks[0].status, 'active');
+});
+
+test('collects a task together with its full nested subtree', () => {
+  const tasks = [
+    { _id: 'other', subtasks: [] },
+    {
+      _id: 'parent-a',
+      subtasks: [
+        { _id: 'child-a1', subtasks: [{ _id: 'grandchild-a1', subtasks: [] }] },
+        { _id: 'child-a2', subtasks: [] },
+      ],
+    },
+  ];
+
+  assert.deepEqual(
+    collectTaskSubtree(tasks, 'parent-a').map((task) => task._id),
+    ['parent-a', 'child-a1', 'grandchild-a1', 'child-a2']
+  );
+  assert.deepEqual(collectTaskSubtree(tasks, 'missing'), []);
 });
 
 test('removes parent tasks with their children and child tasks independently', () => {

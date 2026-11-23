@@ -247,7 +247,7 @@ export const buildCalendarMergeSegments = (intervals) => {
     }
 
     const records = intervalsByIdentity.get(identity) || [];
-    records.push({ identity, task: entry.task, startMs, endMs });
+    records.push({ identity, task: entry.task, startMs, endMs, taskKey: JSON.stringify(entry.task || {}) });
     intervalsByIdentity.set(identity, records);
   });
 
@@ -262,13 +262,24 @@ export const buildCalendarMergeSegments = (intervals) => {
   };
   intervalsByIdentity.forEach((records, identity) => {
     records.sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
-    const latestTask = [...records].sort((left, right) => {
-      const createdDiff = dateValue(right.task?.createdAt) - dateValue(left.task?.createdAt);
-      if (createdDiff) return createdDiff;
-      const updatedDiff = dateValue(right.task?.updatedAt) - dateValue(left.task?.updatedAt);
-      if (updatedDiff) return updatedDiff;
-      return JSON.stringify(left.task || {}).localeCompare(JSON.stringify(right.task || {}));
-    })[0].task;
+    let latest = records[0];
+    for (let index = 1; index < records.length; index += 1) {
+      const candidate = records[index];
+      const createdDiff = dateValue(candidate.task?.createdAt) - dateValue(latest.task?.createdAt);
+      if (createdDiff > 0) {
+        latest = candidate;
+        continue;
+      }
+      if (createdDiff < 0) continue;
+      const updatedDiff = dateValue(candidate.task?.updatedAt) - dateValue(latest.task?.updatedAt);
+      if (updatedDiff > 0) {
+        latest = candidate;
+        continue;
+      }
+      if (updatedDiff < 0) continue;
+      if (candidate.taskKey.localeCompare(latest.taskKey) < 0) latest = candidate;
+    }
+    const latestTask = latest.task;
     const mergedRanges = [];
     for (const record of records) {
       const previous = mergedRanges.at(-1);

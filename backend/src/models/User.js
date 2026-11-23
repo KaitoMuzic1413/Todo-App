@@ -38,6 +38,13 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    isDeleted: { type: Boolean, default: false },
+    deletedAt: { type: Date, default: null },
+    deletionReason: {
+      type: String,
+      enum: ['self', 'inactive', 'admin'],
+      default: null,
+    },
     emailVerified: {
       type: Boolean,
       default: true,
@@ -89,6 +96,8 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+userSchema.index({ isDeleted: 1, lastActiveAt: 1 });
 
 const User = mongoose.model("User", userSchema);
 export default User;

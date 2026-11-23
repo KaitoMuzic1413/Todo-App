@@ -1,7 +1,10 @@
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import User from '../models/User.js';
+import Task from '../models/Task.js';
+import Attachment from '../models/Attachment.js';
 import RefreshToken from '../models/RefreshToken.js';
+import { buildRestorePatch, DELETE_REASON } from '../utils/deletion.js';
 import { sendEmail } from '../utils/email.js';
 import { deliverNewAccountNotifications } from '../utils/onboardingNotifications.js';
 import { env } from '../config/env.js';
@@ -163,6 +166,14 @@ export const register = async (req, res) => {
     let user = await User.findOne({ email: trimmedEmail });
     const isFirstAccountSetup = !user || !user.password;
 
+    if (user && user.isDeleted) {
+      return res.status(409).json({
+        exists: true,
+        code: 'ACCOUNT_DEACTIVATED',
+        message: 'This account is deactivated. Sign in to restore it instead.',
+      });
+    }
+
     if (user && user.password) {
       logAuthEvent('warn', 'REGISTER_REJECTED', {
         reason: 'account_exists',
@@ -270,6 +281,19 @@ export const login = async (req, res) => {
     const isPasswordMatch = await bcrypt.compare(password, user.password);
     if (!isPasswordMatch) return invalidCredentials('password_mismatch');
 
+    if (user.isDeleted) {
+      logAuthEvent('warn', 'LOGIN_REJECTED', {
+        reason: 'account_deactivated',
+        emailHash,
+        userId: String(user._id),
+      });
+      return res.status(403).json({
+        code: 'ACCOUNT_DEACTIVATED',
+        message: 'This account is deactivated.',
+        canRestore: user.deletionReason === 'self',
+      });
+    }
+
     if (env.emailVerificationRequired && user.emailVerified === false) {
       logAuthEvent('warn', 'LOGIN_REJECTED', {
         reason: 'email_not_verified',
@@ -305,9 +329,84 @@ export const login = async (req, res) => {
   }
 };
 
+export const restoreAccount = async (req, res) => {
+  try {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      return res.status(400).json({ message: 'A JSON request body is required.' });
+    }
+
+    const email = asTrimmedString(body.email);
+    const password = typeof body.password === 'string' ? body.password : null;
+    if (!email || !password || !hasValidEmailShape(email)) {
+      return res.status(400).json({ message: 'A valid email and password are required.' });
+    }
+
+    const trimmedEmail = email.toLowerCase();
+    const emailHash = emailFingerprint(trimmedEmail);
+    const user = await User.findOne({ email: trimmedEmail });
+    if (!user || !user.isDeleted || user.deletionReason !== 'self' || !user.password) {
+      return res.status(404).json({
+        code: 'ACCOUNT_RESTORE_UNAVAILABLE',
+        message: 'This account cannot be restored with a password.',
+      });
+    }
+
+    const isPasswordMatch = await bcrypt.compare(password, user.password);
+    if (!isPasswordMatch) {
+      return res.status(401).json({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Invalid email or password.',
+      });
+    }
+
+    const restored = await User.findOneAndUpdate(
+      { _id: user._id, isDeleted: true, deletionReason: 'self' },
+      {
+        $set: {
+          isDeleted: false,
+          deletedAt: null,
+          deletionReason: null,
+          lastActiveAt: new Date(),
+          inactiveDeletionNoticeSentAt: null,
+        },
+        $inc: { sessionVersion: 1 },
+      },
+      { returnDocument: 'after' }
+    );
+    if (!restored) {
+      return res.status(409).json({ message: 'The account state changed. Please try again.' });
+    }
+
+    await Promise.all([
+      RefreshToken.deleteMany({ userId: user._id }),
+      Task.updateMany(
+        { userId: user._id, isDeleted: true, deletedReason: DELETE_REASON.ACCOUNT },
+        buildRestorePatch()
+      ),
+      Attachment.updateMany(
+        { ownerId: user._id, isDeleted: true, deletedReason: DELETE_REASON.ACCOUNT },
+        buildRestorePatch()
+      ),
+    ]);
+
+    const token = await issueSession({ user: restored, req, res });
+    logAuthEvent('info', 'ACCOUNT_RESTORED', { userId: String(user._id), emailHash });
+
+    return res.status(200).json({
+      message: 'Account restored successfully.',
+      token,
+      user: publicUser(restored),
+    });
+  } catch (error) {
+    logAuthError('RESTORE_ACCOUNT_ERROR', error);
+    return res.status(500).json({ message: 'Server error while restoring the account.' });
+  }
+};
+
 const getUserWithValidResetOtp = async (email, otp) => {
   const user = await User.findOne({ email: email.trim().toLowerCase() });
-  if (!user || !user.resetPasswordOtpHash || !user.resetPasswordOtpExpires || user.resetPasswordOtpExpires <= new Date() || user.resetPasswordOtpAttempts >= 5) {
+  if (!user || user.isDeleted || !user.resetPasswordOtpHash || !user.resetPasswordOtpExpires || user.resetPasswordOtpExpires <= new Date() || user.resetPasswordOtpAttempts >= 5) {
     return null;
   }
 
@@ -374,7 +473,7 @@ export const forgotPassword = async (req, res) => {
     const trimmedEmail = email.toLowerCase();
     user = await User.findOne({ email: trimmedEmail });
 
-    if (!user) return res.status(200).json({ message: PASSWORD_RESET_MESSAGE });
+    if (!user || user.isDeleted) return res.status(200).json({ message: PASSWORD_RESET_MESSAGE });
     const requestedAt = user.resetPasswordOtpRequestedAt?.getTime();
     if (requestedAt && Date.now() - requestedAt < 60 * 1000) {
       return res.status(200).json({ message: PASSWORD_RESET_MESSAGE });
@@ -527,9 +626,14 @@ export const refreshSession = async (req, res) => {
       return fail();
     }
 
-    const user = await User.findById(record.userId).select('email name avatarUrl isAdmin sessionVersion');
+    const user = await User.findById(record.userId).select('email name avatarUrl isAdmin sessionVersion isDeleted');
     if (!user) {
       await record.deleteOne?.();
+      return fail();
+    }
+
+    if (user.isDeleted) {
+      await RefreshToken.deleteMany({ userId: user._id });
       return fail();
     }
 
@@ -609,7 +713,7 @@ export const verifyEmail = async (req, res) => {
       emailVerificationExpires: { $gt: new Date() },
     });
 
-    if (!user) {
+    if (!user || user.isDeleted) {
       return res.status(400).json({ message: 'This verification link is invalid or has expired.' });
     }
 
@@ -639,7 +743,7 @@ export const resendVerificationEmail = async (req, res) => {
     }
 
     const user = await User.findOne({ email: email.toLowerCase() });
-    if (user && user.emailVerified === false) {
+    if (user && !user.isDeleted && user.emailVerified === false) {
       const sentAt = user.emailVerificationSentAt?.getTime();
       if (!sentAt || Date.now() - sentAt >= EMAIL_VERIFICATION_COOLDOWN_MS) {
         try {

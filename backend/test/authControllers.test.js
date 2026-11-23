@@ -8,7 +8,11 @@ process.env.OTP_SECRET = 'test-otp-secret-0123456789abcdef';
 process.env.FRONTEND_URL = 'http://localhost:5173';
 
 const { default: User } = await import('../src/models/User.js');
-const { forgotPassword, login, register, resetPassword, verifyResetOtp } = await import('../src/controllers/authControllers.js');
+const { default: Task } = await import('../src/models/Task.js');
+const { default: Attachment } = await import('../src/models/Attachment.js');
+const { default: RefreshToken } = await import('../src/models/RefreshToken.js');
+const { default: bcrypt } = await import('bcrypt');
+const { forgotPassword, login, register, restoreAccount, resetPassword, verifyResetOtp } = await import('../src/controllers/authControllers.js');
 
 const createResponse = () => ({
   statusCode: null,
@@ -19,6 +23,12 @@ const createResponse = () => ({
   },
   json(payload) {
     this.body = payload;
+    return this;
+  },
+  cookie() {
+    return this;
+  },
+  clearCookie() {
     return this;
   },
 });
@@ -38,6 +48,75 @@ test('auth endpoints reject malformed body shapes and email types with 400 respo
     await handler({ body }, response);
     assert.equal(response.statusCode, 400);
   }
+});
+
+test('login reports deactivated accounts with a restore hint after verifying the password', async (t) => {
+  t.mock.method(User, 'findOne', async () => ({
+    _id: '507f1f77bcf86cd799439011',
+    email: 'user@example.com',
+    password: 'hashed-password',
+    isDeleted: true,
+    deletionReason: 'self',
+  }));
+  t.mock.method(bcrypt, 'compare', async () => true);
+
+  const response = createResponse();
+  await login({ body: { email: 'user@example.com', password: 'Password123' } }, response);
+
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.body.code, 'ACCOUNT_DEACTIVATED');
+  assert.equal(response.body.canRestore, true);
+});
+
+test('restoreAccount refuses accounts that were deactivated automatically', async (t) => {
+  const findOne = t.mock.method(User, 'findOne', async () => ({
+    _id: '507f1f77bcf86cd799439011',
+    email: 'user@example.com',
+    password: 'hashed-password',
+    isDeleted: true,
+    deletionReason: 'inactive',
+  }));
+
+  const response = createResponse();
+  await restoreAccount({ body: { email: 'user@example.com', password: 'Password123' } }, response);
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(response.body.code, 'ACCOUNT_RESTORE_UNAVAILABLE');
+  assert.equal(findOne.mock.callCount(), 1);
+});
+
+test('restoreAccount reactivates a self-deactivated account and its soft-deleted data', async (t) => {
+  const user = {
+    _id: '507f1f77bcf86cd799439011',
+    email: 'user@example.com',
+    password: 'hashed-password',
+    isDeleted: true,
+    deletionReason: 'self',
+    sessionVersion: 1,
+  };
+
+  t.mock.method(User, 'findOne', async () => user);
+  t.mock.method(bcrypt, 'compare', async () => true);
+  const findOneAndUpdate = t.mock.method(User, 'findOneAndUpdate', async (_filter, update) => ({
+    ...user,
+    ...update.$set,
+  }));
+  t.mock.method(RefreshToken, 'deleteMany', async () => ({ deletedCount: 2 }));
+  t.mock.method(RefreshToken, 'create', async () => ({}));
+  const taskUpdate = t.mock.method(Task, 'updateMany', async () => ({ modifiedCount: 3 }));
+  const attachmentUpdate = t.mock.method(Attachment, 'updateMany', async () => ({ modifiedCount: 1 }));
+
+  const response = createResponse();
+  await restoreAccount(
+    { body: { email: 'user@example.com', password: 'Password123' }, ip: '127.0.0.1', headers: {} },
+    response
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.code, undefined);
+  assert.equal(findOneAndUpdate.mock.calls[0].arguments[1].$set.deletionReason, null);
+  assert.equal(taskUpdate.mock.callCount(), 1);
+  assert.equal(attachmentUpdate.mock.callCount(), 1);
 });
 
 test('forgot password returns the same response when the mail provider rejects delivery', async (t) => {

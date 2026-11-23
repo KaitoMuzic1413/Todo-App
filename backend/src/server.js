@@ -14,6 +14,7 @@ import focusRoute from './routes/focusRoutes.js';
 import analyticsRoute from './routes/analyticsRoutes.js';
 import gamificationRoute from './routes/gamificationRoutes.js';
 import calendarNotesRoute from './routes/calendarNotesRoutes.js';
+import timetableRoute from './routes/timetableRoutes.js';
 import notificationsRoute from './routes/notificationsRoutes.js';
 import premiumRoute from './routes/premiumRoutes.js';
 import pushRoute from './routes/pushRoutes.js';
@@ -102,6 +103,7 @@ app.use('/api/focus', focusRoute);
 app.use('/api/analytics', analyticsRoute);
 app.use('/api/gamification', gamificationRoute);
 app.use('/api/calendar-notes', calendarNotesRoute);
+app.use('/api/timetable', timetableRoute);
 app.use('/api/notifications', notificationsRoute);
 app.use('/api/premium', premiumRoute);
 app.use('/api/push', pushRoute);
@@ -120,14 +122,14 @@ app.use((error, req, res, next) => {
 
 const runMaintenanceJobs = async () => {
   try {
-    const { deletedUsers, deletedTasks } = await cleanupInactiveUsers();
+    const { deactivatedUsers, deactivatedTasks } = await cleanupInactiveUsers();
     const expiredTrashTasks = await cleanupExpiredTrashTasks();
     const expiredTrashAttachments = await cleanupExpiredTrashAttachments();
     const expiredNotifications = await cleanupExpiredNotifications();
 
-    if (deletedUsers > 0 || deletedTasks > 0 || expiredTrashTasks > 0 || expiredTrashAttachments > 0 || expiredNotifications.deletedCount > 0) {
+    if (deactivatedUsers > 0 || deactivatedTasks > 0 || expiredTrashTasks > 0 || expiredTrashAttachments > 0 || expiredNotifications.deletedCount > 0) {
       console.log(
-        `[Maintenance] Cleaned: ${deletedUsers} inactive users, ${deletedTasks} tasks, ${expiredTrashTasks} expired trash tasks, ${expiredTrashAttachments} expired trash attachments, ${expiredNotifications.deletedCount} expired notifications.`
+        `[Maintenance] Archived: ${deactivatedUsers} inactive users, ${deactivatedTasks} tasks, ${expiredTrashTasks} expired trash tasks, ${expiredTrashAttachments} expired trash attachments, ${expiredNotifications.deletedCount} expired notifications.`
       );
     }
   } catch (error) {

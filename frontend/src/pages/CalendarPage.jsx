@@ -12,6 +12,7 @@ import AgendaView from '@/components/calendar/AgendaView';
 import UnscheduledTasks from '@/components/calendar/UnscheduledTasks';
 import SelectionMenu from '@/components/calendar/SelectionMenu';
 import CalendarModals from '@/components/calendar/CalendarModals';
+import TimetableCalendarBanner from '@/components/timetable/TimetableCalendarBanner';
 import {
   EMPTY_TASKS,
   getStoredUser,
@@ -2750,6 +2751,8 @@ const CalendarPage = () => {
     <LayoutShell>
       <div className='space-y-5 pb-12'>
         <Header />
+
+        <TimetableCalendarBanner userId={currentUser._id} />
 
         <CalendarToolbar
           calendarTitle={t.calendarTitle}

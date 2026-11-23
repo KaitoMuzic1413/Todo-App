@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, animate, motion, useMotionValue } from 'framer-motion';
-import { ChevronLeft, Archive, BarChart3, CalendarDays, ClipboardList, FileText, Mail, Timer, X, Home, Trash2, Menu } from 'lucide-react';
+import { ChevronLeft, Archive, BarChart3, CalendarDays, CalendarRange, ClipboardList, FileText, Mail, Timer, X, Home, Trash2, Menu } from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import useScrollLock from '@/hooks/useScrollLock';
@@ -79,6 +79,7 @@ export function LayoutShell({ children, hideAccountPanel = false }) {
       { name: t.lists, to: '/lists' },
       { name: t.archive, to: '/archive' },
       { name: t.calendarTitle, to: '/calendar' },
+      { name: t.timetableTitle, to: '/timetable' },
       { name: t.productivityDashboard, to: '/dashboard' },
       { name: t.focusMode, to: '/focus' },
       { name: t.trash, to: '/trash' },
@@ -337,6 +338,7 @@ export function LayoutShell({ children, hideAccountPanel = false }) {
                           {item.to === '/home' ? <Home className='h-4 w-4' /> : null}
                           {item.to === '/dashboard' ? <BarChart3 className='h-4 w-4' /> : null}
                           {item.to === '/calendar' ? <CalendarDays className='h-4 w-4' /> : null}
+                          {item.to === '/timetable' ? <CalendarRange className='h-4 w-4' /> : null}
                           {item.to === '/focus' ? <Timer className='h-4 w-4' /> : null}
                           {item.to === '/lists' ? <ClipboardList className='h-4 w-4' /> : null}
                           {item.to === '/notes' ? <FileText className='h-4 w-4' /> : null}

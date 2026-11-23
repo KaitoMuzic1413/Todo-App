@@ -24,6 +24,7 @@ import {
   createOfflineTask,
   enqueueOfflineOperation,
   readCachedTasks,
+  restoreCachedTask,
   writeCachedTasks,
 } from '@/lib/offlineQueue';
 import { insertTaskTree, removeTaskTree } from '@/lib/offlineTaskTree';
@@ -187,8 +188,8 @@ const HomePage = ({ contentType = 'task' }) => {
       }
     },
     enabled: !!currentUser?._id,
-    refetchInterval: toggleTaskMutation.isPending ? false : 3000,
-    refetchIntervalInBackground: true,
+    refetchInterval: toggleTaskMutation.isPending ? false : 60000,
+    refetchIntervalInBackground: false,
   });
 
   const addTaskMutation = useMutation({
@@ -244,11 +245,26 @@ const HomePage = ({ contentType = 'task' }) => {
     onSuccess: async (response) => {
       if (response?.__offline) {
         queryClient.setQueryData(tasksQueryKey, (currentTasks) => removeTaskTree(currentTasks, response.data._id));
+        toast.success(t.offlineDeleted, {
+          action: {
+            label: t.undo,
+            onClick: () => {
+              const restored = restoreCachedTask(currentUser._id, contentType, response.data._id);
+              if (restored) {
+                queryClient.setQueryData(tasksQueryKey, (currentTasks) => insertTaskTree(
+                  Array.isArray(currentTasks) ? currentTasks : [],
+                  restored
+                ));
+              }
+            },
+          },
+        });
       } else {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['tasks', currentUser?._id, contentType] }),
           queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] }),
         ]);
+        toast.success(t.taskDeleted);
       }
     },
     onError: (error) => toast.error(error.response?.data?.message || t.taskDeleteError),

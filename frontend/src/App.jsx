@@ -17,6 +17,7 @@ import NotFound from './pages/NotFound';
 import TrashPage from './pages/TrashPage';
 import ArchivePage from './pages/ArchivePage';
 import CalendarPage from './pages/CalendarPage';
+import TimetablePage from './pages/TimetablePage';
 import FocusPage from './pages/FocusPage';
 import DashboardPage from './pages/DashboardPage';
 import SettingsPage from './pages/SettingsPage';
@@ -160,6 +161,7 @@ function App() {
         <Route element={<ProtectedRoute />}>
           <Route path='/home' element={<HomePages />} />
           <Route path='/calendar' element={<CalendarPage />} />
+          <Route path='/timetable' element={<TimetablePage />} />
           <Route path='/focus' element={<FocusPage />} />
           <Route path='/dashboard' element={<DashboardPage />} />
           <Route path='/lists' element={<HomePages contentType='list' />} />

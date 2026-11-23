@@ -2,7 +2,13 @@ import mongoose from 'mongoose';
 import Task, { TASK_TITLE_MAX_LENGTH } from '../models/Task.js';
 import User from '../models/User.js';
 import Attachment from '../models/Attachment.js';
-import { deleteAttachmentRecords } from './attachmentsControllers.js';
+import {
+  buildArchivePatch,
+  buildRestorePatch,
+  buildTrashPatch,
+  collectDescendantIds,
+  DELETE_REASON,
+} from '../utils/deletion.js';
 import { validateTaskSchedule } from '../utils/taskSchedule.js';
 import {
   getSingleUnmergedSchedule,
@@ -18,6 +24,8 @@ import {
   TASK_COMPLETION_XP,
   WEEKLY_TASK_GOAL,
 } from '../utils/gamification.js';
+
+let legacyTaskTtlIndexRemoved = false;
 
 const getUserFilter = (req) => {
   const userId = req.user?.userId;
@@ -131,15 +139,22 @@ const getTrashDateFilter = ({ start, endExclusive, period }) => {
 
 export const cleanupExpiredTrashTasks = async () => {
   try {
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - 30);
+    if (!legacyTaskTtlIndexRemoved) {
+      try {
+        await Task.collection.dropIndex('deletedAt_1');
+      } catch (error) {
+        if (error.code !== 27 && error.code !== 26 && error.codeName !== 'IndexNotFound' && error.codeName !== 'NamespaceNotFound') throw error;
+      }
+      legacyTaskTtlIndexRemoved = true;
+    }
 
-    const result = await Task.deleteMany({
-      isDeleted: true,
-      deletedAt: { $lte: cutoff },
-    });
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const result = await Task.updateMany(
+      { isDeleted: true, archivedAt: null, deletedAt: { $lte: cutoff } },
+      { $set: { archivedAt: new Date() } }
+    );
 
-    return result.deletedCount || 0;
+    return result.modifiedCount || 0;
   } catch (error) {
     console.error('Error cleanupExpiredTrashTasks:', error);
     return 0;
@@ -672,7 +687,14 @@ export const updateTask = async (req, res) => {
       nextData.completedAt = null;
     }
 
-    const updatedTask = await Task.findByIdAndUpdate(req.params.id, nextData, { returnDocument: 'after', runValidators: true });
+    const updatedTask = await Task.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: false },
+      nextData,
+      { returnDocument: 'after', runValidators: true }
+    );
+    if (!updatedTask) {
+      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+    }
     if (nextStatus === 'complete' && task.status === 'active' && task.contentType !== 'note' && task.contentType !== 'list') {
       await revokeTaskCompletionXp({ userId, taskId: task._id });
     }
@@ -690,26 +712,56 @@ export const updateTask = async (req, res) => {
   }
 };
 
+const getSubtreeIds = async ({ userId, taskId, isDeleted }) => {
+  const records = await Task.find({ userId, isDeleted })
+    .select('_id parentTaskId')
+    .lean();
+  return [taskId, ...collectDescendantIds(records, taskId)];
+};
+
+const adjustSubtreeXp = async ({ userId, taskIds, action }) => {
+  const completed = await Task.find({
+    _id: { $in: taskIds },
+    userId,
+    status: 'complete',
+    contentType: 'task',
+  }).select('_id').lean();
+
+  await Promise.all(completed.map((task) => (
+    action === 'revoke'
+      ? revokeTaskCompletionXp({ userId, taskId: task._id })
+      : awardTaskCompletionXp({ userId, taskId: task._id })
+  )));
+};
+
 export const deleteTask = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
-    const task = await Task.findOneAndUpdate(
-      { _id: req.params.id, userId, isDeleted: false },
-      { isDeleted: true, deletedAt: new Date() },
-      { returnDocument: 'after' }
-    );
-
-    if (!task) {
+    const existing = await Task.findOne({ _id: req.params.id, userId, isDeleted: false });
+    if (!existing) {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    await Attachment.updateMany(
-      { taskId: task._id, ownerId: userId, isDeleted: false },
-      { isDeleted: true, deletedAt: new Date() }
+    const at = new Date();
+    const patch = buildTrashPatch({ reason: DELETE_REASON.MANUAL, at });
+    const taskIds = await getSubtreeIds({ userId, taskId: req.params.id, isDeleted: false });
+    const updated = await Task.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: false },
+      patch,
+      { returnDocument: 'after' }
     );
+    if (!updated) {
+      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+    }
+
+    await Promise.all([
+      Task.updateMany({ _id: { $in: taskIds.slice(1) }, userId, isDeleted: false }, patch),
+      Attachment.updateMany({ taskId: { $in: taskIds }, ownerId: userId, isDeleted: false }, patch),
+      adjustSubtreeXp({ userId, taskIds, action: 'revoke' }),
+    ]);
 
     await touchUserActivity(userId);
-    return res.status(200).json({ message: 'Task moved to trash successfully', task });
+    return res.status(200).json({ message: 'Task moved to trash successfully', task: updated });
   } catch (error) {
     console.error('Error deleteTask:', error);
     return res.status(500).json({ message: 'Server error' });
@@ -726,14 +778,17 @@ export const toggleTaskStatus = async (req, res) => {
     }
 
     const nextStatus = task.status === 'active' ? 'complete' : 'active';
-    const updatedTask = await Task.findByIdAndUpdate(
-      req.params.id,
+    const updatedTask = await Task.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: false },
       {
         status: nextStatus,
         completedAt: nextStatus === 'complete' ? new Date() : null,
       },
       { returnDocument: 'after' }
     );
+    if (!updatedTask) {
+      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+    }
 
     if (nextStatus === 'complete' && task.contentType !== 'note' && task.contentType !== 'list') {
       if (task.status === 'active') {
@@ -755,22 +810,48 @@ export const toggleTaskStatus = async (req, res) => {
 export const restoreTask = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
-    const task = await Task.findOne({ _id: req.params.id, userId, isDeleted: true });
-
-    if (!task) {
+    const existing = await Task.findOne({ _id: req.params.id, userId, isDeleted: true, archivedAt: null });
+    if (!existing) {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    const restoredTask = await Task.findByIdAndUpdate(
-      req.params.id,
-      { isDeleted: false, deletedAt: null },
+    const patch = buildRestorePatch();
+    const subtreeIds = await getSubtreeIds({ userId, taskId: req.params.id, isDeleted: true });
+    const cascaded = await Task.find({
+      _id: { $in: subtreeIds.slice(1) },
+      userId,
+      isDeleted: true,
+      archivedAt: null,
+      deletedReason: DELETE_REASON.PARENT,
+    }).select('_id').lean();
+    const restorableIds = cascaded.map((task) => task._id);
+
+    const restoredTask = await Task.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: true, archivedAt: null },
+      patch,
       { returnDocument: 'after' }
     );
+    if (!restoredTask) {
+      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+    }
 
-    await Attachment.updateMany(
-      { taskId: task._id, ownerId: userId, isDeleted: true },
-      { isDeleted: false, deletedAt: null }
-    );
+    const allRestoredIds = [existing._id, ...restorableIds];
+    await Promise.all([
+      restorableIds.length
+        ? Task.updateMany({ _id: { $in: restorableIds }, userId, isDeleted: true, archivedAt: null }, patch)
+        : Promise.resolve(),
+      Attachment.updateMany(
+        {
+          taskId: { $in: allRestoredIds },
+          ownerId: userId,
+          isDeleted: true,
+          archivedAt: null,
+          deletedReason: DELETE_REASON.PARENT,
+        },
+        patch
+      ),
+      adjustSubtreeXp({ userId, taskIds: allRestoredIds, action: 'award' }),
+    ]);
 
     await touchUserActivity(userId);
     return res.status(200).json({ message: 'Task restored successfully', task: restoredTask });
@@ -783,16 +864,36 @@ export const restoreTask = async (req, res) => {
 export const deletePermanentTask = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
-    const task = await Task.findOneAndDelete({ _id: req.params.id, userId, isDeleted: true });
-
-    if (!task) {
+    const existing = await Task.findOne({ _id: req.params.id, userId, isDeleted: true, archivedAt: null });
+    if (!existing) {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    await deleteAttachmentRecords({ taskId: task._id, ownerId: userId });
+    const at = new Date();
+    const patch = buildArchivePatch({ reason: existing.deletedReason || DELETE_REASON.MANUAL, at });
+    const taskIds = await getSubtreeIds({ userId, taskId: req.params.id, isDeleted: true });
+    const archived = await Task.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: true, archivedAt: null },
+      { $set: patch },
+      { returnDocument: 'after' }
+    );
+    if (!archived) {
+      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+    }
+
+    await Promise.all([
+      Task.updateMany(
+        { _id: { $in: taskIds.slice(1) }, userId, isDeleted: true, archivedAt: null },
+        { $set: patch }
+      ),
+      Attachment.updateMany(
+        { taskId: { $in: taskIds }, ownerId: userId, isDeleted: true, archivedAt: null },
+        { $set: patch }
+      ),
+    ]);
 
     await touchUserActivity(userId);
-    return res.status(200).json({ message: 'Task permanently deleted', task });
+    return res.status(200).json({ message: 'Task archived', task: archived });
   } catch (error) {
     console.error('Error deletePermanentTask:', error);
     return res.status(500).json({ message: 'Server error' });
@@ -806,11 +907,18 @@ export const clearTrash = async (req, res) => {
       return res.status(400).json({ message: 'userId is required.' });
     }
 
-    const deletedTasks = await Task.find({ userId, isDeleted: true }).select('_id');
-    await Promise.all(deletedTasks.map((task) => deleteAttachmentRecords({ taskId: task._id, ownerId: userId })));
-    const result = await Task.deleteMany({ userId, isDeleted: true });
+    const at = new Date();
+    const patch = { $set: { archivedAt: at } };
+    const [taskResult, attachmentResult] = await Promise.all([
+      Task.updateMany({ userId, isDeleted: true, archivedAt: null }, patch),
+      Attachment.updateMany({ ownerId: userId, isDeleted: true, archivedAt: null }, patch),
+    ]);
     await touchUserActivity(userId);
-    return res.status(200).json({ message: 'Trash cleared successfully', deletedCount: result.deletedCount || 0 });
+    return res.status(200).json({
+      message: 'Trash cleared successfully',
+      deletedCount: taskResult.modifiedCount || 0,
+      attachmentCount: attachmentResult.modifiedCount || 0,
+    });
   } catch (error) {
     console.error('Error clearTrash:', error);
     return res.status(500).json({ message: 'Server error' });
@@ -828,15 +936,19 @@ export const getTrashTasks = async (req, res) => {
     const filter = {
       userId,
       isDeleted: true,
+      archivedAt: null,
     };
 
     if (status && status !== 'all') {
+      if (!['active', 'complete'].includes(status)) {
+        return res.status(400).json({ message: 'Invalid status filter.' });
+      }
       filter.status = status;
     }
 
     const dateFilter = getTrashDateFilter({ start, endExclusive, period });
     if (dateFilter) {
-      filter.createdAt = dateFilter;
+      filter.deletedAt = dateFilter;
     }
 
     const tasks = await Task.find(filter).sort({ deletedAt: -1 }).lean();

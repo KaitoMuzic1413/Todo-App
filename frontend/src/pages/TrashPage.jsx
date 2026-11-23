@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import {
@@ -36,8 +38,10 @@ const getStoredUser = () => {
 
 const TrashPage = () => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { t, language } = useLanguage();
   const [currentUser, setCurrentUser] = useState(getStoredUser);
+  const [reloadKey, setReloadKey] = useState(0);
   const [tasks, setTasks] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -90,7 +94,20 @@ const TrashPage = () => {
     };
 
     loadTrash();
-  }, [currentUser, navigate, statusFilter, periodFilter]);
+  }, [currentUser, navigate, statusFilter, periodFilter, reloadKey]);
+
+  const refreshAfterMutation = async (results, successMessage) => {
+    setReloadKey((previous) => previous + 1);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['tasks'] }),
+      queryClient.invalidateQueries({ queryKey: ['calendarTasks'] }),
+      queryClient.invalidateQueries({ queryKey: ['attachments'] }),
+      queryClient.invalidateQueries({ queryKey: ['gamification'] }),
+    ]);
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (failures.length) toast.error(t.partialActionDone);
+    else if (successMessage) toast.success(successMessage);
+  };
 
   const totalPages = Math.max(1, Math.ceil(tasks.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -101,58 +118,41 @@ const TrashPage = () => {
 
   const handleRestoreTask = async (taskId) => {
     if (!currentUser?._id) return;
-
-    try {
-      await restoreTask(taskId, currentUser._id);
-      setTasks((previous) => previous.filter((task) => task._id !== taskId));
-    } catch (error) {
-      console.error('Failed to restore task', error);
-    }
+    const results = await Promise.allSettled([restoreTask(taskId, currentUser._id)]);
+    setTasks((previous) => previous.filter((task) => task._id !== taskId));
+    await refreshAfterMutation(results, t.restore);
   };
 
-  const handleDeletePermanently = async (taskId) => {
+  const handleArchiveTask = async (taskId) => {
     if (!currentUser?._id) return;
-
-    try {
-      await deleteTaskPermanently(taskId, currentUser._id);
-      setTasks((previous) => previous.filter((task) => task._id !== taskId));
-    } catch (error) {
-      console.error('Failed to delete task permanently', error);
-    }
+    const results = await Promise.allSettled([deleteTaskPermanently(taskId, currentUser._id)]);
+    setTasks((previous) => previous.filter((task) => task._id !== taskId));
+    await refreshAfterMutation(results, t.archivedNotice);
   };
 
   const handleRestoreAttachment = async (attachmentId) => {
-    try {
-      await restoreAttachment(attachmentId);
-      setAttachments((previous) => previous.filter((attachment) => attachment._id !== attachmentId));
-    } catch (error) {
-      console.error('Failed to restore attachment', error);
-    }
+    const results = await Promise.allSettled([restoreAttachment(attachmentId)]);
+    setAttachments((previous) => previous.filter((attachment) => attachment._id !== attachmentId));
+    await refreshAfterMutation(results, t.restore);
   };
 
-  const handleDeleteAttachmentPermanently = async (attachmentId) => {
-    try {
-      await deleteAttachmentPermanently(attachmentId);
-      setAttachments((previous) => previous.filter((attachment) => attachment._id !== attachmentId));
-    } catch (error) {
-      console.error('Failed to delete attachment permanently', error);
-    }
+  const handleArchiveAttachment = async (attachmentId) => {
+    const results = await Promise.allSettled([deleteAttachmentPermanently(attachmentId)]);
+    setAttachments((previous) => previous.filter((attachment) => attachment._id !== attachmentId));
+    await refreshAfterMutation(results, t.archivedNotice);
   };
 
   const handleClearTrash = async () => {
     if (!currentUser?._id) return;
     if (!window.confirm(t.clearAllTrashConfirm)) return;
 
-    try {
-      await Promise.all([clearTrash(currentUser._id), clearTrashAttachments()]);
-      setTasks([]);
-      setAttachments([]);
-      setPage(1);
-      setSelectedTaskIds([]);
-      setIsSelectMode(false);
-    } catch (error) {
-      console.error('Failed to clear trash', error);
-    }
+    const results = await Promise.allSettled([clearTrash(currentUser._id), clearTrashAttachments()]);
+    setTasks([]);
+    setAttachments([]);
+    setPage(1);
+    setSelectedTaskIds([]);
+    setIsSelectMode(false);
+    await refreshAfterMutation(results, t.archivedNotice);
   };
 
   const toggleSelectMode = () => {
@@ -184,27 +184,23 @@ const TrashPage = () => {
   const handleBatchRestore = async () => {
     if (!currentUser?._id || selectedTaskIds.length === 0) return;
 
-    try {
-      await Promise.all(selectedTaskIds.map((id) => restoreTask(id, currentUser._id)));
-      setTasks((previous) => previous.filter((task) => !selectedTaskIds.includes(task._id)));
-      setSelectedTaskIds([]);
-      setIsSelectMode(false);
-    } catch (error) {
-      console.error('Failed to restore selected tasks', error);
-    }
+    const ids = [...selectedTaskIds];
+    const results = await Promise.allSettled(ids.map((id) => restoreTask(id, currentUser._id)));
+    setTasks((previous) => previous.filter((task) => !ids.includes(task._id)));
+    setSelectedTaskIds([]);
+    setIsSelectMode(false);
+    await refreshAfterMutation(results, t.restore);
   };
 
-  const handleBatchDeletePermanently = async () => {
+  const handleBatchArchive = async () => {
     if (!currentUser?._id || selectedTaskIds.length === 0) return;
 
-    try {
-      await Promise.all(selectedTaskIds.map((id) => deleteTaskPermanently(id, currentUser._id)));
-      setTasks((previous) => previous.filter((task) => !selectedTaskIds.includes(task._id)));
-      setSelectedTaskIds([]);
-      setIsSelectMode(false);
-    } catch (error) {
-      console.error('Failed to delete selected tasks permanently', error);
-    }
+    const ids = [...selectedTaskIds];
+    const results = await Promise.allSettled(ids.map((id) => deleteTaskPermanently(id, currentUser._id)));
+    setTasks((previous) => previous.filter((task) => !ids.includes(task._id)));
+    setSelectedTaskIds([]);
+    setIsSelectMode(false);
+    await refreshAfterMutation(results, t.archivedNotice);
   };
 
   if (!currentUser?._id) {
@@ -326,12 +322,12 @@ const TrashPage = () => {
 
                   <button
                     type='button'
-                    onClick={handleBatchDeletePermanently}
+                    onClick={handleBatchArchive}
                     disabled={selectedTaskIds.length === 0}
                     className='inline-flex cursor-pointer items-center gap-1.5 rounded-3xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-opacity hover:bg-rose-600 disabled:cursor-not-allowed disabled:opacity-50'
                   >
                     <Trash2 className='h-3.5 w-3.5' />
-                    {t.deletePermanently || 'Xóa vĩnh viễn'} ({selectedTaskIds.length})
+                    {t.archiveForever || 'Lưu trữ'} ({selectedTaskIds.length})
                   </button>
 
                   <button
@@ -445,10 +441,10 @@ const TrashPage = () => {
                           </button>
                           <button
                             type='button'
-                            onClick={() => handleDeletePermanently(task._id)}
+                            onClick={() => handleArchiveTask(task._id)}
                             className='cursor-pointer rounded-3xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 shadow-sm transition-colors hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-500/10 dark:text-rose-200 dark:hover:bg-rose-500/20'
                           >
-                            {t.deletePermanently}
+                            {t.archiveForever}
                           </button>
                         </>
                       )}
@@ -481,8 +477,8 @@ const TrashPage = () => {
                     <button type='button' onClick={() => handleRestoreAttachment(attachment._id)} className='rounded-3xl bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600'>
                       {t.restore || 'Restore'}
                     </button>
-                    <button type='button' onClick={() => handleDeleteAttachmentPermanently(attachment._id)} className='rounded-3xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-500/10 dark:text-rose-200'>
-                      {t.deletePermanently || 'Delete permanently'}
+                    <button type='button' onClick={() => handleArchiveAttachment(attachment._id)} className='rounded-3xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-500/10 dark:text-rose-200'>
+                      {t.archiveForever || 'Archive'}
                     </button>
                   </div>
                 </div>

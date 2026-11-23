@@ -10,6 +10,19 @@ export const updateTaskTree = (tasks, taskId, updater) => (Array.isArray(tasks) 
   return { ...task, subtasks: updateTaskTree(task.subtasks, taskId, updater) };
 });
 
+export const collectTaskSubtree = (tasks, taskId) => {
+  const result = [];
+  const collect = (nodes, insideSubtree = false) => {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      const isTarget = insideSubtree || node?._id === taskId;
+      if (isTarget) result.push(node);
+      if (Array.isArray(node?.subtasks)) collect(node.subtasks, isTarget);
+    }
+  };
+  collect(tasks);
+  return result;
+};
+
 export const insertTaskTree = (tasks, task) => {
   const list = removeTaskTree(tasks, task._id);
   if (!task?._id) return list;

@@ -39,7 +39,7 @@ const verifyToken = async (req, res, next) => {
 
   let user;
   try {
-    user = await User.findById(decoded.userId).select('_id lastActiveAt sessionVersion');
+    user = await User.findById(decoded.userId).select('_id lastActiveAt sessionVersion isDeleted');
   } catch (error) {
     return next(error);
   }
@@ -48,6 +48,13 @@ const verifyToken = async (req, res, next) => {
     return res.status(401).json({
       message: 'Account no longer exists.',
       code: 'ACCOUNT_NOT_FOUND',
+    });
+  }
+
+  if (user.isDeleted) {
+    return res.status(403).json({
+      message: 'This account is deactivated.',
+      code: 'ACCOUNT_DEACTIVATED',
     });
   }
 

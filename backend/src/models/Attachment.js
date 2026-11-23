@@ -24,11 +24,19 @@ const attachmentSchema = new mongoose.Schema(
     important: { type: Boolean, default: false },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
+    deletedReason: {
+      type: String,
+      enum: ['manual', 'parent', 'account', 'inactive'],
+      default: null,
+    },
+    archivedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
 
 attachmentSchema.index({ ownerId: 1, createdAt: -1 });
+attachmentSchema.index({ ownerId: 1, isDeleted: 1, deletedAt: -1 });
+attachmentSchema.index({ ownerId: 1, deletedReason: 1, isDeleted: 1 });
 
 const Attachment = mongoose.model('Attachment', attachmentSchema);
 export default Attachment;

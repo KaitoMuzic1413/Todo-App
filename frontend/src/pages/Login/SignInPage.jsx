@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react';
 import { useLanguage } from '@/lib/i18n';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { ArrowRight, LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-react';
-import { loginWithEmail } from '@/lib/api';
+import { loginWithEmail, restoreAccount } from '@/lib/api';
 import AuthLayout from '@/components/AuthLayout';
 import PolicyConsentModal from '@/components/PolicyConsentModal';
 
 const SignInPage = () => {
   const navigate = useNavigate();
-  const { language } = useLanguage();
+  const location = useLocation();
+  const { language, t } = useLanguage();
   const isVietnamese = language === 'vi';
   const [email, setEmail] = useState(() => sessionStorage.getItem('todo-auth-email') || '');
   const [password, setPassword] = useState('');
@@ -70,6 +71,21 @@ const SignInPage = () => {
         return;
       }
 
+      if (data?.code === 'ACCOUNT_DEACTIVATED' && data?.canRestore) {
+        try {
+          const res = await restoreAccount(trimmedEmail, password);
+          if (!acceptedPolicies) {
+            setPendingLoginResponse(res);
+            setShowPolicyModal(true);
+            return;
+          }
+          completeLogin(res);
+        } catch (restoreError) {
+          setError(restoreError?.response?.data?.message || t.restoreAccountFailed);
+        }
+        return;
+      }
+
       if (!response) {
         setError('Cannot reach the server. Check your connection and try again.');
         return;
@@ -117,6 +133,13 @@ const SignInPage = () => {
             Welcome back! Please enter your details.
           </p>
         </div>
+
+        {location.state?.accountDeactivated ? (
+          <div role='status' className='mb-4 rounded-3xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'>
+            <p className='font-semibold'>{t.restoreAccount}</p>
+            <p className='mt-1 leading-6'>{t.restoreAccountDescription}</p>
+          </div>
+        ) : null}
 
         <form id='signin-form' onSubmit={handleSubmit} className='space-y-4'>
           <label className='block text-sm font-medium text-slate-700 dark:text-slate-200'>

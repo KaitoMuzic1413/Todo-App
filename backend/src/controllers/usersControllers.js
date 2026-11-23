@@ -1,11 +1,9 @@
-import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Task from '../models/Task.js';
 import Attachment from '../models/Attachment.js';
-import CalendarNote from '../models/CalendarNote.js';
-import NotificationRecipient from '../models/NotificationRecipient.js';
-import FocusSession from '../models/FocusSession.js';
-import GamificationEvent from '../models/GamificationEvent.js';
+import RefreshToken from '../models/RefreshToken.js';
+import { buildTrashPatch, DELETE_REASON } from '../utils/deletion.js';
+import { clearRefreshTokenCookie } from '../utils/cookies.js';
 import { sendEmail } from '../utils/email.js';
 import { validatePreferenceUpdates } from '../utils/userPreferences.js';
 import { deliverNewAccountNotifications } from '../utils/onboardingNotifications.js';
@@ -91,6 +89,62 @@ export const markUserActive = async (userId) => {
   }, { returnDocument: 'after' });
 };
 
+const deactivateUserData = async ({ userId, reason }) => {
+  const at = new Date();
+  const patch = buildTrashPatch({ reason, at });
+  const [tasks] = await Promise.all([
+    Task.updateMany({ userId, isDeleted: false }, patch),
+    Attachment.updateMany({ ownerId: userId, isDeleted: false }, patch),
+  ]);
+  return tasks.modifiedCount || tasks.matchedCount || 0;
+};
+
+const deactivateUserAccount = async ({ user, reason }) => {
+  const now = new Date();
+  const claimed = await User.findOneAndUpdate(
+    { _id: user._id, isDeleted: false },
+    {
+      $set: {
+        isDeleted: true,
+        deletedAt: now,
+        deletionReason: reason,
+        inactiveDeletionNoticeSentAt: null,
+      },
+      $inc: { sessionVersion: 1 },
+    },
+    { returnDocument: 'after' }
+  );
+  if (!claimed) return null;
+
+  const [, taskCount] = await Promise.all([
+    RefreshToken.deleteMany({ userId: user._id }),
+    deactivateUserData({ userId: user._id, reason }),
+  ]);
+  return taskCount;
+};
+
+export const deactivateCurrentUser = async (req, res) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ message: 'Authentication required.' });
+
+    const user = await User.findOne({ _id: userId, isDeleted: false }).select('_id email');
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    const taskCount = await deactivateUserAccount({ user, reason: 'self' });
+    if (taskCount === null) return res.status(409).json({ message: 'The account state changed. Please try again.' });
+
+    clearRefreshTokenCookie(res);
+    return res.status(200).json({
+      message: 'Account deactivated. Sign in again to restore your data.',
+      code: 'ACCOUNT_DEACTIVATED',
+    });
+  } catch (error) {
+    console.error('Deactivate account error:', error);
+    return res.status(500).json({ message: 'Unable to deactivate the account.' });
+  }
+};
+
 export const cleanupInactiveUsers = async () => {
   try {
     const now = new Date();
@@ -156,30 +210,19 @@ export const cleanupInactiveUsers = async () => {
       ],
     }).select('_id email');
 
-    let deletedTasks = 0;
+    let deactivatedUsers = 0;
+    let deactivatedTasks = 0;
     for (const user of inactiveUsers) {
-      const taskResult = await Task.deleteMany({ userId: user._id });
-      deletedTasks += taskResult.deletedCount || 0;
-      await CalendarNote.deleteMany({ userId: user._id });
-      await FocusSession.deleteMany({ userId: user._id });
-      await GamificationEvent.deleteMany({ userId: user._id });
-      const attachments = await Attachment.find({ ownerId: user._id }).select('fileId');
-      if (mongoose.connection.db) {
-        const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'attachments' });
-        const deleteResults = await Promise.allSettled(attachments.map(({ fileId }) => bucket.delete(fileId)));
-        deleteResults.forEach((result) => {
-          if (result.status === 'rejected') console.error('Could not delete an inactive user attachment file:', result.reason);
-        });
-      }
-      await Attachment.deleteMany({ ownerId: user._id });
-      await NotificationRecipient.deleteMany({ userId: user._id });
-      await User.findByIdAndDelete(user._id);
+      const taskCount = await deactivateUserAccount({ user, reason: DELETE_REASON.INACTIVE });
+      if (taskCount === null) continue;
+      deactivatedUsers += 1;
+      deactivatedTasks += taskCount;
     }
 
-    return { deletedUsers: inactiveUsers.length, deletedTasks };
+    return { deactivatedUsers, deactivatedTasks };
   } catch (error) {
     console.error('Error cleanupInactiveUsers:', error);
-    return { deletedUsers: 0, deletedTasks: 0 };
+    return { deactivatedUsers: 0, deactivatedTasks: 0 };
   }
 };
 
@@ -194,7 +237,7 @@ export const loginUserWithEmail = async (req, res) => {
     const normalizedEmail = email.toLowerCase().trim();
     const safeName = normalizedEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
 
-    let user = await User.findOne({ email: normalizedEmail });
+    let user = await User.findOne({ email: normalizedEmail, isDeleted: false });
     let isNewAccount = false;
     const adminEmail = process.env.ADMIN_EMAIL ? String(process.env.ADMIN_EMAIL).toLowerCase().trim() : null;
 
