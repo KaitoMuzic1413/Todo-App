@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Plus,
+  Repeat,
 } from 'lucide-react';
 import SelectMenu from '@/components/ui/select-menu';
 
@@ -29,6 +30,8 @@ const CalendarToolbar = ({
   onJumpToToday,
   onChangePeriod,
   onCreate,
+  onRecurring,
+  recurringLabel,
 }) => (
   <header className='flex flex-col gap-3 rounded-3xl border border-slate-200/80 bg-white/85 p-4 shadow-sm backdrop-blur-md dark:border-slate-600 dark:bg-slate-800/80 lg:flex-row lg:items-center lg:justify-between lg:px-6'>
     <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2'>
@@ -131,14 +134,24 @@ const CalendarToolbar = ({
         ))}
       </div>
 
-      <button
-        type='button'
-        onClick={onCreate}
-        className='flex items-center gap-1.5 rounded-3xl bg-gradient-to-r from-violet-600 to-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-600/25 transition hover:from-violet-700 hover:to-indigo-700 active:scale-95'
-      >
-        <Plus className='h-4 w-4' />
-        <span>{language === 'vi' ? 'Ghi chú / Lên lịch' : 'Create'}</span>
-      </button>
+      <div className='flex items-center gap-2'>
+        <button
+          type='button'
+          onClick={onRecurring}
+          className='flex items-center gap-1.5 rounded-3xl border border-violet-300 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-700 shadow-sm transition hover:bg-violet-100 active:scale-95 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-200'
+        >
+          <Repeat className='h-4 w-4' />
+          <span>{recurringLabel}</span>
+        </button>
+        <button
+          type='button'
+          onClick={onCreate}
+          className='flex items-center gap-1.5 rounded-3xl bg-gradient-to-r from-violet-600 to-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-600/25 transition hover:from-violet-700 hover:to-indigo-700 active:scale-95'
+        >
+          <Plus className='h-4 w-4' />
+          <span>{language === 'vi' ? 'Ghi chú / Lên lịch' : 'Create'}</span>
+        </button>
+      </div>
     </div>
   </header>
 );

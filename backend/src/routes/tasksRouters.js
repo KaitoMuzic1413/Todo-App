@@ -1,14 +1,17 @@
 import express from "express";
 import {
   clearTrash,
+  createRecurringTask,
   createTask,
   deletePermanentTask,
+  deleteRecurringTask,
   deleteTask,
   getAllTasks,
   getCalendarTasks,
   getTrashTasks,
   restoreTask,
   toggleTaskStatus,
+  updateRecurringTask,
   updateTask,
   getUserQuota,
 } from "../controllers/tasksControllers.js";
@@ -21,6 +24,9 @@ router.use(verifyToken);
 router.get("/", getAllTasks);
 router.get('/calendar', getCalendarTasks);
 router.post("/", createTask);
+router.post("/recurring", createRecurringTask);
+router.put("/:id/recurring", updateRecurringTask);
+router.delete("/:id/recurring", deleteRecurringTask);
 router.put("/:id", updateTask);
 router.patch("/:id/toggle", toggleTaskStatus);
 router.get("/trash/all", getTrashTasks);

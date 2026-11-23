@@ -42,6 +42,235 @@ export const getCalendarRange = (days) => {
   return { start: start.toISOString(), endExclusive: endExclusive.toISOString() };
 };
 
+const padNumber = (value) => String(value).padStart(2, '0');
+
+const formatDateKeyParts = (year, month, day) => (
+  `${year}-${padNumber(month)}-${padNumber(day)}`
+);
+
+const parseDateKeyParts = (key) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ''));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+  ) return null;
+  return { year, month, day };
+};
+
+const addDaysToDateParts = (parts, days) => {
+  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days));
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+  };
+};
+
+const addMonthsToDateParts = (parts, months) => {
+  const monthIndex = parts.year * 12 + parts.month - 1 + months;
+  const year = Math.floor(monthIndex / 12);
+  const month = (monthIndex % 12) + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return { year, month, day: Math.min(parts.day, lastDay) };
+};
+
+const getZonedParts = (date, timeZone) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(date));
+  const read = (type) => Number(parts.find((part) => part.type === type)?.value || 0);
+  const year = read('year');
+  const month = read('month');
+  const day = read('day');
+  return {
+    year,
+    month,
+    day,
+    hour: read('hour'),
+    minute: read('minute'),
+    second: read('second'),
+    weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay(),
+  };
+};
+
+const getTimeZoneOffsetMs = (date, timeZone) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    timeZoneName: 'longOffset',
+  }).formatToParts(new Date(date));
+  const name = parts.find((part) => part.type === 'timeZoneName')?.value || 'GMT';
+  const match = name.match(/^GMT([+-])(\d{2}):(\d{2})$/);
+  if (!match) return 0;
+  const minutes = Number(match[2]) * 60 + Number(match[3]);
+  return (match[1] === '-' ? -minutes : minutes) * 60000;
+};
+
+const zonedPartsToDate = (parts, timeZone) => {
+  const desiredUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour || 0,
+    parts.minute || 0,
+    parts.second || 0
+  );
+  let timestamp = desiredUtc - getTimeZoneOffsetMs(desiredUtc, timeZone);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const next = desiredUtc - getTimeZoneOffsetMs(timestamp, timeZone);
+    if (next === timestamp) break;
+    timestamp = next;
+  }
+  return new Date(timestamp);
+};
+
+const normalizeSeriesKey = (value) => {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const parsed = parseDateKeyParts(value.slice(0, 10));
+    return parsed ? formatDateKeyParts(parsed.year, parsed.month, parsed.day) : null;
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return formatDateKeyParts(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
+};
+
+export const getRecurrenceDateKey = (date, timeZone) => {
+  const parts = getZonedParts(date, timeZone || 'UTC');
+  return formatDateKeyParts(parts.year, parts.month, parts.day);
+};
+
+const anchorKeyOf = (anchor) => formatDateKeyParts(anchor.year, anchor.month, anchor.day);
+
+const buildRecurrenceCandidates = ({
+  recurrence,
+  anchor,
+  endKey,
+  limit,
+}) => {
+  const interval = Math.max(1, Math.min(365, Number(recurrence.interval) || 1));
+  const weekdays = Array.isArray(recurrence.byWeekdays) && recurrence.byWeekdays.length
+    ? [...new Set(recurrence.byWeekdays.map(Number))].sort((a, b) => a - b)
+    : [anchor.weekday];
+  const weekStart = addDaysToDateParts(anchor, -anchor.weekday);
+  const candidates = [];
+
+  for (let step = 0; step < 20000 && candidates.length < limit; step += 1) {
+    const group = [];
+    if (recurrence.cycle === 'day') {
+      group.push(addDaysToDateParts(anchor, step * interval));
+    } else if (recurrence.cycle === 'week') {
+      for (const weekday of weekdays) {
+        group.push(addDaysToDateParts(weekStart, step * interval * 7 + weekday));
+      }
+    } else {
+      group.push(addMonthsToDateParts(anchor, step * interval));
+    }
+
+    for (const parts of group) {
+      const key = formatDateKeyParts(parts.year, parts.month, parts.day);
+      if (key < anchorKeyOf(anchor)) continue;
+      candidates.push({ key, parts });
+      if (endKey && key > endKey) return candidates;
+      if (candidates.length >= limit) return candidates;
+    }
+  }
+  return candidates;
+};
+
+export const getRecurringOccurrencesForTask = (task, days = []) => {
+  const recurrence = task?.recurrence;
+  if (!recurrence || !task.startAt) return [];
+
+  const timeZone = recurrence.timeZone || task.timeZone || 'UTC';
+  const anchor = getZonedParts(task.startAt, timeZone);
+  const rangeKeys = days.map((day) => getRecurrenceDateKey(day, timeZone)).filter(Boolean);
+  const startKey = rangeKeys.length ? rangeKeys.reduce((a, b) => (a < b ? a : b)) : '';
+  const endKey = rangeKeys.length ? rangeKeys.reduce((a, b) => (a > b ? a : b)) : '';
+  const endDate = normalizeSeriesKey(recurrence.endDate);
+  const countLimit = Number(recurrence.count) || null;
+  const durationMs = task.dueAt && new Date(task.dueAt) > new Date(task.startAt)
+    ? new Date(task.dueAt).getTime() - new Date(task.startAt).getTime()
+    : getTaskDurationMinutes(task) * 60000;
+  const exceptions = new Map(
+    (Array.isArray(task.recurrenceExceptions) ? task.recurrenceExceptions : [])
+      .filter((entry) => entry?.occurrenceKey)
+      .map((entry) => [entry.occurrenceKey, entry])
+  );
+  const seriesId = String(task.seriesId || task._id || 'task');
+  const occurrences = [];
+  let occurrenceIndex = 0;
+
+  for (const candidate of buildRecurrenceCandidates({ recurrence, anchor, endKey, limit: 2000 })) {
+    occurrenceIndex += 1;
+    if (countLimit && occurrenceIndex > countLimit) break;
+    if (endDate && candidate.key > endDate) break;
+    if (startKey && candidate.key < startKey) continue;
+    if (endKey && candidate.key > endKey) break;
+
+    const exception = exceptions.get(candidate.key);
+    if (exception?.cancelled) continue;
+    const startAt = exception?.startAt
+      ? new Date(exception.startAt)
+      : zonedPartsToDate({
+          ...anchor,
+          year: candidate.parts.year,
+          month: candidate.parts.month,
+          day: candidate.parts.day,
+        }, timeZone);
+    const dueAt = exception?.dueAt
+      ? new Date(exception.dueAt)
+      : new Date(startAt.getTime() + durationMs);
+
+    occurrences.push({
+      ...task,
+      title: exception?.title ?? task.title,
+      content: exception?.content ?? task.content,
+      status: exception?.status ?? task.status ?? 'active',
+      important: exception?.important ?? task.important ?? false,
+      startAt,
+      dueAt,
+      estimatedMinutes: exception?.estimatedMinutes ?? task.estimatedMinutes ?? null,
+      timeZone: exception?.timeZone || timeZone,
+      calendarOccurrences: [],
+      mergedOccurrences: undefined,
+      mergedTasks: [],
+      calendarOccurrenceId: `recurrence:${candidate.key}`,
+      recurrenceOccurrenceId: `${seriesId}:${candidate.key}`,
+      occurrenceKey: candidate.key,
+      occurrenceIndex,
+      isRecurringOccurrence: true,
+      recurrenceException: Boolean(exception),
+    });
+  }
+
+  return occurrences;
+};
+
+export const expandRecurringCalendarTasks = (tasks, days = []) => tasks.map((task) => {
+  if (!task?.recurrence) return task;
+  return {
+    ...task,
+    startAt: null,
+    dueAt: null,
+    calendarOccurrences: [],
+    mergedOccurrences: undefined,
+    recurringOccurrences: getRecurringOccurrencesForTask(task, days),
+  };
+});
+
 export const getTaskDurationMinutes = (task) => {
   const minutes = Number(task?.estimatedMinutes);
   return Number.isFinite(minutes) && minutes > 0
@@ -131,8 +360,12 @@ export const getCalendarEventKey = (task) =>
 
 export const getTaskCalendarOccurrences = (tasks) => tasks.flatMap((task) => {
   const occurrences = Array.isArray(task.calendarOccurrences) ? task.calendarOccurrences : [];
+  const recurringOccurrences = Array.isArray(task.recurringOccurrences)
+    ? task.recurringOccurrences
+    : [];
   return [
-    ...(task.startAt || task.dueAt
+    ...recurringOccurrences,
+    ...(!task.recurrence && (task.startAt || task.dueAt)
       ? [{ ...task, calendarOccurrenceId: 'primary' }]
       : []),
     ...occurrences.map((occurrence) => ({
@@ -372,6 +605,8 @@ export const mergeAdjacentSameTitleBlocks = (blocks) => {
       && title === previousTitle
       && !block.isVirtualGroup
       && !previous.isVirtualGroup
+      && !block.task?.isRecurringOccurrence
+      && !previous.task?.isRecurringOccurrence
       && block.memberCount === 1
       && previous.memberCount === 1
       && block.memberIndex === previous.memberIndex

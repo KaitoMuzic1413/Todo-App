@@ -32,6 +32,8 @@ const OfflineStatus = () => {
       try {
         await flushOfflineOperations(userId);
         await queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        await queryClient.invalidateQueries({ queryKey: ['calendarTasks'] });
+        await queryClient.invalidateQueries({ queryKey: ['calendarNotes'] });
         await queryClient.invalidateQueries({ queryKey: ['gamification'] });
       } finally {
         updateStatus();

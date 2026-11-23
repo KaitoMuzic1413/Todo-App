@@ -7,6 +7,8 @@ import { getTaskDurationMinutes } from '@/lib/calendarUtils';
 import { formatTimeOnly, NEW_TASK_ID } from '@/lib/calendarPageHelpers';
 import { TASK_TITLE_MAX_LENGTH } from '@/lib/utils';
 
+const RECURRENCE_CYCLES = ['day', 'week', 'month'];
+
 const CalendarModals = ({
   activeModal,
   setActiveModal,
@@ -217,6 +219,25 @@ const CalendarModals = ({
                 )}
 
                 <div className='mt-auto flex items-center justify-between gap-2 pt-2'>
+                  {previewTask.isRecurringOccurrence ? (
+                    <div className='w-full'>
+                      <label className='mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300'>
+                        {t.recurrenceScope}
+                      </label>
+                      <SelectMenu
+                        value={taskScheduleForm.scope || 'single'}
+                        onChange={(scope) => setTaskScheduleForm((prev) => ({ ...prev, scope }))}
+                        ariaLabel={t.recurrenceScope}
+                        options={[
+                          { value: 'single', label: t.recurrenceScopeSingle },
+                          { value: 'thisAndFollowing', label: t.recurrenceScopeThisAndFollowing },
+                          { value: 'whole', label: t.recurrenceScopeWhole },
+                        ]}
+                        className='h-9 w-full px-3 text-xs'
+                      />
+                    </div>
+                  ) : null}
+
                   <div className='flex items-center gap-1'>
                     {previewTask.startAt && getTaskDurationMinutes(previewTask) > 60 ? (
                       <button
@@ -234,6 +255,8 @@ const CalendarModals = ({
                       onClick={() => deleteCalendarTaskMutation.mutate({
                         taskId: previewTask._id,
                         occurrenceId: previewTask.calendarOccurrenceId,
+                        occurrenceKey: previewTask.occurrenceKey,
+                        scope: taskScheduleForm.scope || 'single',
                         date: activeModal.date,
                         task: previewTask,
                       })}
@@ -364,6 +387,126 @@ const CalendarModals = ({
                       }
                       placeholder={t.newTaskTitlePlaceholder}
                       className='h-10 w-full rounded-3xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-800 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-violet-400 focus:ring-4 focus:ring-violet-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:focus:ring-violet-900/30'
+                    />
+                  </div>
+                ) : null}
+
+                <div className='space-y-2 rounded-3xl border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-900 dark:bg-violet-950/20'>
+                  <div className='flex items-center justify-between'>
+                    <span className='text-xs font-bold text-violet-700 dark:text-violet-200'>
+                      {t.recurrenceTitle}
+                    </span>
+                    {taskScheduleForm.recurrence ? (
+                      <button
+                        type='button'
+                        onClick={() => setTaskScheduleForm((prev) => ({ ...prev, recurrence: null }))}
+                        className='rounded-3xl px-2 py-1 text-[10px] font-bold text-slate-500 hover:text-rose-600'
+                      >
+                        {t.clearSchedule}
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className='grid grid-cols-3 gap-2'>
+                    {RECURRENCE_CYCLES.map((cycle) => {
+                      const labels = {
+                        day: t.recurrenceDaily,
+                        week: t.recurrenceWeekly,
+                        month: t.recurrenceMonthly,
+                      };
+                      const selected = taskScheduleForm.recurrence?.cycle === cycle;
+                      return (
+                        <button
+                          key={cycle}
+                          type='button'
+                          onClick={() => {
+                            const anchor = new Date(taskScheduleForm.startAt || activeModal?.date || new Date());
+                            setTaskScheduleForm((prev) => ({
+                              ...prev,
+                              recurrence: selected ? null : {
+                                cycle,
+                                interval: prev.recurrence?.interval || 1,
+                                endDate: prev.recurrence?.endDate || '',
+                                count: prev.recurrence?.count || '',
+                                byWeekdays: cycle === 'week' ? (prev.recurrence?.byWeekdays || [anchor.getDay()]) : undefined,
+                                byMonthDay: cycle === 'month' ? (prev.recurrence?.byMonthDay || anchor.getDate()) : undefined,
+                              },
+                            }));
+                          }}
+                          className={`rounded-3xl px-2 py-2 text-[11px] font-bold transition ${
+                            selected
+                              ? 'bg-violet-600 text-white shadow-sm'
+                              : 'border border-violet-200 bg-white text-violet-600 hover:bg-violet-100 dark:border-violet-800 dark:bg-slate-800 dark:text-violet-200'
+                          }`}
+                        >
+                          {labels[cycle]}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {taskScheduleForm.recurrence ? (
+                    <div className='grid grid-cols-3 gap-2'>
+                      <label className='text-[10px] font-bold text-slate-500 dark:text-slate-400'>
+                        {t.recurrenceInterval}
+                        <input
+                          type='number'
+                          min='1'
+                          max='365'
+                          value={taskScheduleForm.recurrence.interval || 1}
+                          onChange={(event) => setTaskScheduleForm((prev) => ({
+                            ...prev,
+                            recurrence: { ...prev.recurrence, interval: event.target.value },
+                          }))}
+                          className='mt-1 h-9 w-full rounded-3xl border border-slate-200 bg-white px-2 text-xs text-slate-800 outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'
+                        />
+                      </label>
+                      <label className='text-[10px] font-bold text-slate-500 dark:text-slate-400'>
+                        {t.recurrenceEndDate}
+                        <input
+                          type='date'
+                          value={String(taskScheduleForm.recurrence.endDate || '').slice(0, 10)}
+                          onChange={(event) => setTaskScheduleForm((prev) => ({
+                            ...prev,
+                            recurrence: { ...prev.recurrence, endDate: event.target.value },
+                          }))}
+                          className='mt-1 h-9 w-full rounded-3xl border border-slate-200 bg-white px-2 text-xs text-slate-800 outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'
+                        />
+                      </label>
+                      <label className='text-[10px] font-bold text-slate-500 dark:text-slate-400'>
+                        {t.recurrenceCount}
+                        <input
+                          type='number'
+                          min='1'
+                          max='1000'
+                          placeholder='∞'
+                          value={taskScheduleForm.recurrence.count || ''}
+                          onChange={(event) => setTaskScheduleForm((prev) => ({
+                            ...prev,
+                            recurrence: { ...prev.recurrence, count: event.target.value },
+                          }))}
+                          className='mt-1 h-9 w-full rounded-3xl border border-slate-200 bg-white px-2 text-xs text-slate-800 outline-none dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+
+                {(taskScheduleForm.recurrence || selectedScheduleTask?.recurrence || activeModal?.task?.isRecurringOccurrence) ? (
+                  <div>
+                    <label className='mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300'>
+                      {t.recurrenceScope}
+                    </label>
+                    <SelectMenu
+                      value={taskScheduleForm.scope || 'single'}
+                      onChange={(scope) => setTaskScheduleForm((prev) => ({ ...prev, scope }))}
+                      ariaLabel={t.recurrenceScope}
+                      options={[
+                        { value: 'single', label: t.recurrenceScopeSingle },
+                        { value: 'thisAndFollowing', label: t.recurrenceScopeThisAndFollowing },
+                        { value: 'whole', label: t.recurrenceScopeWhole },
+                      ]}
+                      className='h-9 w-full px-3 text-xs'
                     />
                   </div>
                 ) : null}

@@ -24,6 +24,42 @@ const calendarOccurrenceSchema = new mongoose.Schema(
   { timestamps: false }
 );
 
+const recurrenceSchema = new mongoose.Schema(
+  {
+    cycle: { type: String, enum: ["day", "week", "month"], required: true },
+    interval: { type: Number, min: 1, max: 365, required: true, default: 1 },
+    byWeekdays: {
+      type: [Number],
+      validate: {
+        validator: (values) => !values || values.every((value) => Number.isInteger(value) && value >= 0 && value <= 6),
+        message: "byWeekdays must contain numbers from 0 to 6.",
+      },
+      default: undefined,
+    },
+    byMonthDay: { type: Number, min: 1, max: 31, default: null },
+    endDate: { type: String, trim: true, maxlength: 10, default: null },
+    count: { type: Number, min: 1, max: 1000, default: null },
+    timeZone: { type: String, trim: true, maxlength: 64, default: null },
+  },
+  { timestamps: false, _id: false }
+);
+
+const recurrenceExceptionSchema = new mongoose.Schema(
+  {
+    occurrenceKey: { type: String, required: true, trim: true },
+    cancelled: { type: Boolean, default: false },
+    title: { type: String, trim: true, maxlength: TASK_TITLE_MAX_LENGTH, default: null },
+    content: { type: String, trim: true, default: null },
+    status: { type: String, enum: ["active", "complete"], default: null },
+    important: { type: Boolean, default: null },
+    startAt: { type: Date, default: null },
+    dueAt: { type: Date, default: null },
+    estimatedMinutes: { type: Number, min: 1, max: 1440, default: null },
+    timeZone: { type: String, trim: true, maxlength: 64, default: null },
+  },
+  { timestamps: false, _id: false }
+);
+
 const taskSchema = new mongoose.Schema(
   {
     userId: {
@@ -93,6 +129,20 @@ const taskSchema = new mongoose.Schema(
       type: [calendarOccurrenceSchema],
       default: [],
     },
+    seriesId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Task',
+      default: null,
+      index: true,
+    },
+    recurrence: {
+      type: recurrenceSchema,
+      default: undefined,
+    },
+    recurrenceExceptions: {
+      type: [recurrenceExceptionSchema],
+      default: [],
+    },
     dueEmailReminderSentFor: {
       type: Date,
       default: null,
@@ -159,6 +209,7 @@ taskSchema.index({ userId: 1, contentType: 1, isDeleted: 1, createdAt: -1 });
 taskSchema.index({ userId: 1, isDeleted: 1, startAt: 1 });
 taskSchema.index({ userId: 1, isDeleted: 1, dueAt: 1 });
 taskSchema.index({ userId: 1, isDeleted: 1, completedAt: 1 });
+taskSchema.index({ userId: 1, recurrence: 1, startAt: 1 });
 taskSchema.index({ deletedAt: 1 }, { expireAfterSeconds: 2592000 });
 
 const Task = mongoose.model("Task", taskSchema);

@@ -440,6 +440,9 @@ const WeekDayColumn = memo(({
                 );
               })()}
               <p className='flex min-w-0 items-center gap-1 text-[10px] font-semibold opacity-90'>
+                {block.task?.isRecurringOccurrence ? (
+                  <span title={t.recurringBadge} aria-label={t.recurringBadge}>↻</span>
+                ) : null}
                 <Clock className='h-2.5 w-2.5 shrink-0' />
                 <span className='min-w-0 truncate'>
                   {isContinuation ? '↳ ' : ''}
