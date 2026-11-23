@@ -22,11 +22,14 @@ import {
   toLocalInputValue,
 } from '@/lib/calendarPageHelpers';
 import {
+  createRecurringTask,
   createTask,
+  deleteRecurringTask,
   deleteTask,
   fetchCalendarNotes,
   fetchCalendarTasks,
   saveCalendarNote,
+  updateRecurringTask,
   updateTask,
 } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n';
@@ -78,6 +81,8 @@ const CalendarPage = () => {
     startAt: '',
     dueAt: '',
     newTitle: '',
+    recurrence: null,
+    scope: 'single',
   });
 
   // Excel-style time grid selection (press & hold, drag, release for menu)
@@ -155,7 +160,20 @@ const CalendarPage = () => {
     calendarDays,
   });
 
-  const removeCalendarTask = async (task, occurrenceId = task.calendarOccurrenceId || 'primary') => {
+  const removeCalendarTask = async (
+    task,
+    occurrenceId = task.calendarOccurrenceId || 'primary',
+    options = {}
+  ) => {
+    if (task.isRecurringOccurrence || task.recurrence) {
+      return deleteRecurringTask(task._id, currentUser._id, {
+        scope: options.scope || 'single',
+        occurrenceKey: options.occurrenceKey
+          || task.occurrenceKey
+          || (String(occurrenceId).startsWith('recurrence:') ? String(occurrenceId).split(':').at(-1) : undefined),
+        occurrenceId,
+      });
+    }
     if (task.createdFromCalendar) {
       return deleteTask(task._id, currentUser._id);
     }
@@ -281,6 +299,29 @@ const CalendarPage = () => {
     segments,
     timeZone
   ) => {
+    const toSchedule = ({ startMs, endMs, estimatedMinutes }) => ({
+      startAt: new Date(startMs).toISOString(),
+      dueAt: new Date(endMs).toISOString(),
+      estimatedMinutes: estimatedMinutes
+        || Math.max(1, Math.round((endMs - startMs) / 60000)),
+      timeZone,
+    });
+
+    if (String(occurrenceId).startsWith('recurrence:')) {
+      const occurrenceKey = String(occurrenceId).split(':').at(-1);
+      if (!segments.length) {
+        return deleteRecurringTask(taskId, currentUser._id, {
+          scope: 'single',
+          occurrenceKey,
+        });
+      }
+      return updateRecurringTask(taskId, currentUser._id, {
+        scope: 'single',
+        occurrenceKey,
+        ...toSchedule(segments[0]),
+      });
+    }
+
     if (!segments.length) {
       return occurrenceId !== 'primary'
         ? updateTask(taskId, currentUser._id, { removeCalendarOccurrenceId: occurrenceId })
@@ -293,13 +334,6 @@ const CalendarPage = () => {
           });
     }
 
-    const toSchedule = ({ startMs, endMs, estimatedMinutes }) => ({
-      startAt: new Date(startMs).toISOString(),
-      dueAt: new Date(endMs).toISOString(),
-      estimatedMinutes: estimatedMinutes
-        || Math.max(1, Math.round((endMs - startMs) / 60000)),
-      timeZone,
-    });
     const response = await updateTask(taskId, currentUser._id, {
       replaceCalendarOccurrenceSegments: {
         occurrenceId,
@@ -460,7 +494,15 @@ const CalendarPage = () => {
 
   // Mutation: Save Task Schedule (update existing task or create a new one)
   const scheduleMutation = useMutation({
-    mutationFn: async ({ taskId, payload, create }) => {
+    mutationFn: async ({ taskId, payload, create, recurringCreate, recurringUpdate }) => {
+      if (recurringCreate) {
+        const response = await createRecurringTask(recurringCreate);
+        return withCalendarTaskUpdates(response);
+      }
+      if (recurringUpdate) {
+        const response = await updateRecurringTask(taskId, currentUser._id, payload);
+        return withCalendarTaskUpdates(response);
+      }
       if (!create) {
         const response = await updateTask(taskId, currentUser._id, payload);
         if (payload?.addCalendarOccurrence) {
@@ -505,7 +547,7 @@ const CalendarPage = () => {
       return withCalendarTaskUpdates(response);
     },
     onSuccess: async (response, variables) => {
-      if (variables.create && response.data?._id && calendarRange) {
+      if ((variables.create || variables.recurringCreate) && response.data?._id && calendarRange) {
         const calendarTasksKey = [
           'calendarTasks',
           currentUser?._id,
@@ -531,7 +573,11 @@ const CalendarPage = () => {
         ]);
       }
 
-      toast.success(variables.create
+      toast.success(variables.recurringCreate
+          ? t.recurrenceCreated
+          : variables.recurringUpdate
+          ? t.recurrenceUpdated
+          : variables.create
           ? (language === 'vi' ? 'Đã tạo công việc trong lịch' : 'Task added to calendar')
           : variables.payload?.addCalendarOccurrence
           ? t.calendarOccurrenceAdded
@@ -584,8 +630,11 @@ const CalendarPage = () => {
   });
 
   const deleteCalendarTaskMutation = useMutation({
-    mutationFn: ({ taskId, occurrenceId, task }) =>
-      removeCalendarTask(task || { _id: taskId }, occurrenceId || 'primary'),
+    mutationFn: ({ taskId, occurrenceId, task, occurrenceKey, scope }) =>
+      removeCalendarTask(task || { _id: taskId }, occurrenceId || 'primary', {
+        occurrenceKey,
+        scope,
+      }),
     onSuccess: async (_response, variables) => {
       const { task } = variables;
       if (
@@ -627,9 +676,11 @@ const CalendarPage = () => {
         queryClient.invalidateQueries({ queryKey: ['tasks', currentUser?._id] }),
         queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] }),
       ]);
-      toast.success(task?.createdFromCalendar
-        ? t.taskDeleted
-        : t.calendarOccurrenceDeleted);
+      toast.success(task?.isRecurringOccurrence || task?.recurrence
+        ? t.recurrenceDeleted
+        : task?.createdFromCalendar
+          ? t.taskDeleted
+          : t.calendarOccurrenceDeleted);
       setActiveModal(null);
     },
     onError: (error) => {
@@ -2563,7 +2614,14 @@ const CalendarPage = () => {
     setActiveModal({ mode: 'preview', date, task });
   }, []);
 
-  const openTaskScheduleModal = useCallback((date, task = null, hour = null, endHour = null, focusNewTaskTitle = false) => {
+  const openTaskScheduleModal = useCallback((
+    date,
+    task = null,
+    hour = null,
+    endHour = null,
+    focusNewTaskTitle = false,
+    recurrencePreset = null
+  ) => {
     const keyDate = new Date(date);
     const hasFrame = typeof hour === 'number';
     if (hasFrame) {
@@ -2582,17 +2640,26 @@ const CalendarPage = () => {
 
     // Keep the day note prefilled so the Note tab never wipes existing content.
     hydrateNoteForModal(date);
+    const sourceRecurrence = task?.recurrence || recurrencePreset || null;
     setTaskScheduleForm({
       taskId: task?._id || NEW_TASK_ID,
       startAt: toLocalInputValue(initialStart),
       dueAt: toLocalInputValue(initialDue),
       newTitle: '',
+      recurrence: sourceRecurrence?.cycle ? {
+        ...sourceRecurrence,
+        interval: sourceRecurrence.interval || 1,
+        endDate: sourceRecurrence.endDate ? String(sourceRecurrence.endDate).slice(0, 10) : '',
+        count: sourceRecurrence.count || '',
+      } : null,
+      scope: 'single',
     });
     setActiveModal({
       mode: 'task',
       date,
       task,
       focusNewTaskTitle,
+      recurrencePreset,
       frame: hasFrame ? { startAt: initialStart, dueAt: initialDue } : null,
     });
   }, [hydrateNoteForModal]);
@@ -2600,6 +2667,21 @@ const CalendarPage = () => {
   const handleCreateNote = useCallback(() => {
     openNoteModal(selectedDate);
   }, [openNoteModal, selectedDate]);
+
+  const recurringCycle = viewMode === 'day' || viewMode === 'month' ? viewMode : 'week';
+  const recurringLabel = recurringCycle === 'day'
+    ? t.recurrenceDaily
+    : recurringCycle === 'month'
+      ? t.recurrenceMonthly
+      : t.recurrenceWeekly;
+  const handleCreateRecurring = useCallback(() => {
+    openTaskScheduleModal(selectedDate, null, null, null, true, {
+      cycle: recurringCycle,
+      interval: 1,
+      endDate: '',
+      count: '',
+    });
+  }, [openTaskScheduleModal, recurringCycle, selectedDate]);
 
   const handleScheduleTaskChange = (value) => {
     if (value === NEW_TASK_ID) {
@@ -2610,6 +2692,9 @@ const CalendarPage = () => {
         newTitle: '',
         startAt: frame ? toLocalInputValue(frame.startAt) : '',
         dueAt: frame ? toLocalInputValue(frame.dueAt) : '',
+        recurrence: activeModal?.recurrencePreset
+          ? { ...activeModal.recurrencePreset, interval: 1, endDate: '', count: '' }
+          : null,
       }));
       return;
     }
@@ -2622,6 +2707,9 @@ const CalendarPage = () => {
       newTitle: '',
       startAt: toLocalInputValue(frame?.startAt || selectedTask?.startAt),
       dueAt: toLocalInputValue(frame?.dueAt || selectedTask?.dueAt),
+      recurrence: selectedTask?.recurrence
+        ? { ...selectedTask.recurrence, endDate: selectedTask.recurrence.endDate ? String(selectedTask.recurrence.endDate).slice(0, 10) : '' }
+        : null,
     }));
   };
 
@@ -2650,6 +2738,32 @@ const CalendarPage = () => {
     noteMutation.mutate({ key, content: '' });
   };
 
+  const buildRecurrencePayload = (recurrence, startAt, timeZone) => {
+    if (!recurrence?.cycle) return null;
+    const anchor = startAt ? new Date(startAt) : new Date();
+    const interval = Number(recurrence.interval) || 1;
+    const count = recurrence.count === '' || recurrence.count === null || recurrence.count === undefined
+      ? null
+      : Number(recurrence.count);
+    return {
+      cycle: recurrence.cycle,
+      interval,
+      ...(recurrence.cycle === 'week'
+        ? {
+            byWeekdays: recurrence.byWeekdays?.length
+              ? recurrence.byWeekdays.map(Number)
+              : [anchor.getDay()],
+          }
+        : {}),
+      ...(recurrence.cycle === 'month'
+        ? { byMonthDay: Number(recurrence.byMonthDay) || anchor.getDate() }
+        : {}),
+      endDate: recurrence.endDate || null,
+      count: Number.isFinite(count) && count > 0 ? count : null,
+      timeZone,
+    };
+  };
+
   const handleSaveSchedule = (e) => {
     e.preventDefault();
     const isNewTask = taskScheduleForm.taskId === NEW_TASK_ID;
@@ -2676,6 +2790,12 @@ const CalendarPage = () => {
       toast.error(t.scheduleRangeInvalid || 'Giờ kết thúc phải sau giờ bắt đầu');
       return;
     }
+    if (taskScheduleForm.recurrence && !startAt) {
+      toast.error(language === 'vi'
+        ? 'Chọn giờ bắt đầu để tạo chuỗi lặp.'
+        : 'Choose a start time for the recurring series.');
+      return;
+    }
 
     if (!isNewTask && !startAt && !dueAt) {
       toast.error(language === 'vi'
@@ -2689,8 +2809,26 @@ const CalendarPage = () => {
       startAt && dueAt
         ? Math.min(1440, Math.max(1, Math.round((new Date(dueAt) - new Date(startAt)) / 60000)))
         : null;
+    const recurrencePayload = buildRecurrencePayload(taskScheduleForm.recurrence, startAt, timeZone);
 
     if (isNewTask) {
+      if (recurrencePayload) {
+        scheduleMutation.mutate({
+          recurringCreate: {
+            userId: currentUser._id,
+            title: newTitle,
+            content: '',
+            important: false,
+            createdFromCalendar: true,
+            startAt,
+            dueAt,
+            estimatedMinutes,
+            timeZone,
+            recurrence: recurrencePayload,
+          },
+        });
+        return;
+      }
       scheduleMutation.mutate({
         create: {
           userId: currentUser._id,
@@ -2709,6 +2847,21 @@ const CalendarPage = () => {
 
     const schedule = { startAt, dueAt, timeZone };
     if (estimatedMinutes) schedule.estimatedMinutes = estimatedMinutes;
+
+    if (recurrencePayload || activeModal?.task?.isRecurringOccurrence || selectedScheduleTask?.recurrence) {
+      scheduleMutation.mutate({
+        recurringUpdate: true,
+        taskId: taskScheduleForm.taskId,
+        payload: {
+          scope: taskScheduleForm.scope || 'single',
+          occurrenceKey: activeModal?.task?.occurrenceKey,
+          ...schedule,
+          ...(recurrencePayload ? { recurrence: recurrencePayload } : {}),
+        },
+      });
+      return;
+    }
+
     if (addTaskOccurrence) {
       scheduleMutation.mutate({
         taskId: taskScheduleForm.taskId,
@@ -2729,6 +2882,24 @@ const CalendarPage = () => {
 
   const handleClearSchedule = () => {
     if (!taskScheduleForm.taskId || taskScheduleForm.taskId === NEW_TASK_ID) return;
+    if (activeModal?.task?.isRecurringOccurrence || selectedScheduleTask?.recurrence) {
+      if ((taskScheduleForm.scope || 'single') === 'whole') {
+        scheduleMutation.mutate({
+          recurringUpdate: true,
+          taskId: taskScheduleForm.taskId,
+          payload: { scope: 'whole', startAt: null, dueAt: null, estimatedMinutes: null },
+        });
+      } else {
+        deleteCalendarTaskMutation.mutate({
+          taskId: taskScheduleForm.taskId,
+          occurrenceId: activeModal?.task?.calendarOccurrenceId,
+          occurrenceKey: activeModal?.task?.occurrenceKey,
+          scope: 'single',
+          task: activeModal?.task || { _id: taskScheduleForm.taskId },
+        });
+      }
+      return;
+    }
     const activeOccurrenceId = activeModal?.task?._id === taskScheduleForm.taskId
       ? activeModal.task.calendarOccurrenceId
       : null;
@@ -2775,6 +2946,8 @@ const CalendarPage = () => {
           onJumpToToday={jumpToToday}
           onChangePeriod={changePeriod}
           onCreate={handleCreateNote}
+          onRecurring={handleCreateRecurring}
+          recurringLabel={recurringLabel}
         />
 
         {/* Calendar Content Views */}

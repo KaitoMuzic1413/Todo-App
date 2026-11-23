@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { API_BASE_URL } from './apiConfig';
+import { API_BASE_URL } from './apiConfig.js';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -234,6 +234,36 @@ export const createTask = ({ userId, title, contentType, content, items, importa
   timeZone,
   createdFromCalendar,
 });
+
+export const createRecurringTask = ({
+  userId,
+  title,
+  content,
+  important,
+  startAt,
+  dueAt,
+  estimatedMinutes,
+  timeZone,
+  createdFromCalendar = true,
+  recurrence,
+}) => api.post('/tasks/recurring', {
+  userId,
+  title,
+  content,
+  important,
+  startAt,
+  dueAt,
+  estimatedMinutes,
+  timeZone,
+  createdFromCalendar,
+  recurrence,
+});
+
+export const updateRecurringTask = (taskId, userId, payload) =>
+  api.put(`/tasks/${taskId}/recurring`, { userId, ...payload });
+
+export const deleteRecurringTask = (taskId, userId, payload) =>
+  api.delete(`/tasks/${taskId}/recurring`, { data: { userId, ...payload } });
 
 export const updateTask = (taskId, userId, payload) => api.put(`/tasks/${taskId}`, { userId, ...payload });
 

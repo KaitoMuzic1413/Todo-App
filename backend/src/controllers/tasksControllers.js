@@ -24,6 +24,15 @@ import {
   TASK_COMPLETION_XP,
   WEEKLY_TASK_GOAL,
 } from '../utils/gamification.js';
+import {
+  countRecurringOccurrencesBefore,
+  getDateKeyParts,
+  getLocalDateKey,
+  getPreviousDateKey,
+  getRecurringOccurrences,
+  getZonedParts,
+  validateRecurrence,
+} from '../utils/recurringSchedule.js';
 
 let legacyTaskTtlIndexRemoved = false;
 
@@ -38,6 +47,141 @@ const getAuthenticatedUserId = (req) => req.user?.userId;
 const touchUserActivity = async (userId) => {
   if (!userId) return;
   await User.findByIdAndUpdate(userId, { lastActiveAt: new Date() }, { returnDocument: 'after' });
+};
+
+const toPlainObject = (value) => (
+  value && typeof value.toObject === 'function' ? value.toObject() : value
+);
+
+const getOccurrenceKey = (body, timeZone) => {
+  const raw = body.occurrenceKey || body.recurrenceOccurrenceId || body.occurrenceId;
+  if (!raw) return null;
+  const key = String(raw).split(':').at(-1);
+  if (getDateKeyParts(key)) return key;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : getLocalDateKey(date, timeZone);
+};
+
+const validateRecurringChanges = (body, task) => {
+  const schedule = validateTaskSchedule(body, task);
+  if (schedule.error) return schedule;
+
+  const changes = {};
+  if (Object.hasOwn(body, 'title')) {
+    const title = String(body.title || '').trim();
+    if (!title) return { error: 'Task title is required.' };
+    if (title.length > TASK_TITLE_MAX_LENGTH) {
+      return { error: `Task title must be ${TASK_TITLE_MAX_LENGTH} characters or fewer.` };
+    }
+    changes.title = title;
+  }
+  if (Object.hasOwn(body, 'content')) changes.content = String(body.content || '').trim();
+  if (Object.hasOwn(body, 'important')) changes.important = Boolean(body.important);
+  if (Object.hasOwn(body, 'status')) {
+    if (!['active', 'complete'].includes(body.status)) return { error: 'Invalid task status.' };
+    changes.status = body.status;
+    changes.completedAt = body.status === 'complete' ? new Date() : null;
+  }
+
+  let recurrence = null;
+  if (Object.hasOwn(body, 'recurrence') && body.recurrence !== null) {
+    const current = toPlainObject(task?.recurrence) || {};
+    const merged = { ...current, ...body.recurrence };
+    const result = validateRecurrence(merged, task?.timeZone || 'UTC');
+    if (result.error) return result;
+    recurrence = result.recurrence;
+
+    const nextStartAt = schedule.updates.startAt || task?.startAt;
+    if (nextStartAt) {
+      const parts = getZonedParts(nextStartAt, recurrence.timeZone);
+      if (recurrence.cycle === 'week' && !Object.hasOwn(body.recurrence || {}, 'byWeekdays')) {
+        recurrence.byWeekdays = [parts.weekday];
+      }
+      if (recurrence.cycle === 'month' && !Object.hasOwn(body.recurrence || {}, 'byMonthDay')) {
+        recurrence.byMonthDay = parts.day;
+      }
+    }
+  }
+
+  return { changes, scheduleUpdates: schedule.updates, recurrence };
+};
+
+const applyTaskChanges = (task, changes = {}, scheduleUpdates = {}) => {
+  Object.assign(task, changes);
+  Object.assign(task, scheduleUpdates);
+  if (Object.hasOwn(scheduleUpdates, 'dueAt')) {
+    task.dueEmailReminderSentFor = null;
+    task.dueEmailReminderRetryAfter = null;
+    task.dueNotificationSentFor = null;
+  }
+};
+
+const upsertRecurrenceException = (task, occurrenceKey, patch) => {
+  if (!Array.isArray(task.recurrenceExceptions)) task.recurrenceExceptions = [];
+  let exception = task.recurrenceExceptions.find((entry) => entry.occurrenceKey === occurrenceKey);
+  if (!exception) {
+    exception = { occurrenceKey };
+    task.recurrenceExceptions.push(exception);
+    exception = task.recurrenceExceptions.at(-1);
+  }
+  Object.assign(exception, patch);
+  return exception;
+};
+
+const buildSplitSeries = ({ source, occurrence, changes, scheduleUpdates, recurrence }) => {
+  const sourceObject = toPlainObject(source) || {};
+  const currentRecurrence = toPlainObject(source.recurrence) || {};
+  const timeZone = currentRecurrence.timeZone || source.timeZone || 'UTC';
+  const targetKey = occurrence.occurrenceKey;
+  const usedBefore = countRecurringOccurrencesBefore({ task: source, occurrenceKey: targetKey });
+  if (!usedBefore) return { error: 'The first occurrence cannot be split from earlier occurrences.' };
+
+  const originalCount = source.recurrence?.count || null;
+  const nextRecurrence = {
+    ...currentRecurrence,
+    ...(recurrence || {}),
+    timeZone: recurrence?.timeZone || currentRecurrence.timeZone || timeZone,
+  };
+  if (originalCount) nextRecurrence.count = Math.max(1, originalCount - usedBefore);
+  source.recurrence.count = usedBefore;
+  source.recurrence.endDate = getPreviousDateKey(targetKey);
+
+  const targetParts = getZonedParts(occurrence.startAt, timeZone);
+  const recurrencePatch = recurrence || {};
+  if (nextRecurrence.cycle === 'week' && !Object.hasOwn(recurrencePatch, 'byWeekdays')) {
+    nextRecurrence.byWeekdays = [targetParts.weekday];
+  }
+  if (nextRecurrence.cycle === 'month' && !Object.hasOwn(recurrencePatch, 'byMonthDay')) {
+    nextRecurrence.byMonthDay = targetParts.day;
+  }
+
+  const existingExceptions = Array.isArray(sourceObject.recurrenceExceptions)
+    ? sourceObject.recurrenceExceptions
+    : [];
+  const seriesId = new mongoose.Types.ObjectId();
+  const nextTask = new Task({
+    _id: seriesId,
+    seriesId,
+    userId: source.userId,
+    parentTaskId: source.parentTaskId || null,
+    title: changes.title || source.title,
+    contentType: source.contentType || 'task',
+    content: changes.content !== undefined ? changes.content : source.content,
+    important: changes.important !== undefined ? changes.important : source.important,
+    status: changes.status || source.status || 'active',
+    completedAt: null,
+    createdFromCalendar: Boolean(source.createdFromCalendar),
+    startAt: occurrence.startAt,
+    dueAt: occurrence.dueAt,
+    estimatedMinutes: occurrence.estimatedMinutes ?? source.estimatedMinutes ?? null,
+    timeZone: occurrence.timeZone || timeZone,
+    calendarOccurrences: [],
+    recurrence: nextRecurrence,
+    recurrenceExceptions: existingExceptions.filter((entry) => entry.occurrenceKey > targetKey),
+  });
+  source.recurrenceExceptions = existingExceptions.filter((entry) => entry.occurrenceKey < targetKey);
+  applyTaskChanges(nextTask, changes, scheduleUpdates);
+  return { task: nextTask };
 };
 
 const awardTaskCompletionXp = async ({ userId, taskId, timeZone = 'UTC' }) => {
@@ -227,6 +371,10 @@ export const getCalendarTasks = async (req, res) => {
               },
             },
             { startAt: null, dueAt: null },
+            {
+              recurrence: { $exists: true, $ne: null },
+              startAt: { $lt: rangeEnd },
+            },
           ],
         },
       ],
@@ -400,6 +548,92 @@ export const createTask = async (req, res) => {
     return res.status(201).json(newTask);
   } catch (error) {
     console.error('Error createTask:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+export const createRecurringTask = async (req, res) => {
+  try {
+    const {
+      title,
+      content = '',
+      items = [],
+      important = false,
+      parentTaskId = null,
+      createdFromCalendar = true,
+    } = req.body;
+    const userId = getAuthenticatedUserId(req);
+    const trimmedTitle = String(title || '').trim();
+
+    if (!trimmedTitle) return res.status(400).json({ message: 'Task title is required.' });
+    if (trimmedTitle.length > TASK_TITLE_MAX_LENGTH) {
+      return res.status(400).json({ message: `Task title must be ${TASK_TITLE_MAX_LENGTH} characters or fewer.` });
+    }
+    if (!userId) return res.status(400).json({ message: 'userId is required.' });
+
+    const schedule = validateTaskSchedule(req.body);
+    if (schedule.error) return res.status(400).json({ message: schedule.error });
+    if (!schedule.updates.startAt) {
+      return res.status(400).json({ message: 'A recurring task needs a start time.' });
+    }
+
+    const recurrenceResult = validateRecurrence(
+      req.body.recurrence,
+      schedule.updates.timeZone || 'UTC'
+    );
+    if (recurrenceResult.error) {
+      return res.status(400).json({ message: recurrenceResult.error });
+    }
+
+    if (parentTaskId && !mongoose.isValidObjectId(parentTaskId)) {
+      return res.status(400).json({ message: 'Invalid parent task id.' });
+    }
+    if (parentTaskId && !(await Task.exists({
+      _id: parentTaskId,
+      userId,
+      isDeleted: false,
+      $or: [{ contentType: 'task' }, { contentType: { $exists: false } }],
+    }))) {
+      return res.status(404).json({ message: 'Parent task not found.' });
+    }
+
+    const { snapshot, exceeded } = await checkTaskQuota(userId);
+    if (exceeded) {
+      return res.status(403).json({
+        code: 'TASK_QUOTA_EXCEEDED',
+        message: snapshot.premiumActive
+          ? 'You have reached the maximum number of tasks for this plan.'
+          : 'You have reached the free task limit. Upgrade to Premium to add more tasks.',
+        quota: snapshot,
+      });
+    }
+
+    const seriesId = new mongoose.Types.ObjectId();
+    const task = new Task({
+      _id: seriesId,
+      seriesId,
+      userId,
+      parentTaskId,
+      title: trimmedTitle,
+      contentType: 'task',
+      content: String(content).trim(),
+      items: Array.isArray(items) && items.length
+        ? items.map((item) => ({ text: String(item.text || item).trim(), completed: !!item.completed }))
+        : undefined,
+      status: 'active',
+      completedAt: null,
+      important: Boolean(important),
+      createdFromCalendar: createdFromCalendar === true,
+      recurrence: recurrenceResult.recurrence,
+      recurrenceExceptions: [],
+      ...schedule.updates,
+    });
+
+    const createdTask = await task.save();
+    await touchUserActivity(userId);
+    return res.status(201).json(createdTask);
+  } catch (error) {
+    console.error('Error createRecurringTask:', error);
     return res.status(500).json({ message: 'Server error' });
   }
 };
@@ -764,6 +998,160 @@ export const deleteTask = async (req, res) => {
     return res.status(200).json({ message: 'Task moved to trash successfully', task: updated });
   } catch (error) {
     console.error('Error deleteTask:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+export const updateRecurringTask = async (req, res) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    const scope = String(req.body.scope || 'single');
+    if (!['single', 'thisAndFollowing', 'whole'].includes(scope)) {
+      return res.status(400).json({ message: 'Invalid recurrence scope.' });
+    }
+
+    const task = await Task.findOne({ _id: req.params.id, userId, isDeleted: false });
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+    if (!task.recurrence) return res.status(400).json({ message: 'Task is not a recurring series.' });
+
+    const validated = validateRecurringChanges(req.body, task);
+    if (validated.error) return res.status(400).json({ message: validated.error });
+    const { changes, scheduleUpdates, recurrence } = validated;
+
+    if (scope === 'whole') {
+      applyTaskChanges(task, changes, scheduleUpdates);
+      if (recurrence) task.recurrence = recurrence;
+      const updatedTask = await task.save();
+      await touchUserActivity(userId);
+      return res.status(200).json(updatedTask);
+    }
+
+    const currentRecurrence = toPlainObject(task.recurrence) || {};
+    const timeZone = currentRecurrence.timeZone || task.timeZone || 'UTC';
+    const occurrenceKey = getOccurrenceKey(req.body, timeZone);
+    if (!occurrenceKey) {
+      return res.status(400).json({ message: 'A valid occurrence is required.' });
+    }
+    const occurrence = getRecurringOccurrences({
+      task,
+      startKey: occurrenceKey,
+      endKey: occurrenceKey,
+      limit: 1,
+    })[0];
+    if (!occurrence) return res.status(404).json({ message: 'Recurring occurrence not found.' });
+
+    if (scope === 'single') {
+      const patch = { ...changes, ...scheduleUpdates };
+      if (!Object.keys(patch).length) {
+        return res.status(400).json({ message: 'No recurring task changes were provided.' });
+      }
+      upsertRecurrenceException(task, occurrenceKey, patch);
+      const updatedTask = await task.save();
+      await touchUserActivity(userId);
+      return res.status(200).json(updatedTask);
+    }
+
+    const { snapshot, exceeded } = await checkTaskQuota(userId);
+    if (exceeded) {
+      return res.status(403).json({
+        code: 'TASK_QUOTA_EXCEEDED',
+        message: snapshot.premiumActive
+          ? 'You have reached the maximum number of tasks for this plan.'
+          : 'You have reached the free task limit. Upgrade to Premium to add more tasks.',
+        quota: snapshot,
+      });
+    }
+
+    const split = buildSplitSeries({ source: task, occurrence, changes, scheduleUpdates, recurrence });
+    if (split.error) return res.status(400).json({ message: split.error });
+    await Promise.all([task.save(), split.task.save()]);
+    await touchUserActivity(userId);
+    return res.status(200).json(split.task);
+  } catch (error) {
+    console.error('Error updateRecurringTask:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+export const deleteRecurringTask = async (req, res) => {
+  try {
+    const userId = getAuthenticatedUserId(req);
+    const scope = String(req.body.scope || 'whole');
+    if (!['single', 'thisAndFollowing', 'whole'].includes(scope)) {
+      return res.status(400).json({ message: 'Invalid recurrence scope.' });
+    }
+
+    const task = await Task.findOne({ _id: req.params.id, userId, isDeleted: false });
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+    if (!task.recurrence) return res.status(400).json({ message: 'Task is not a recurring series.' });
+
+    if (scope === 'whole') {
+      task.isDeleted = true;
+      task.deletedAt = new Date();
+      const deletedTask = await task.save();
+      await Attachment.updateMany(
+        { taskId: task._id, ownerId: userId, isDeleted: false },
+        { isDeleted: true, deletedAt: new Date() }
+      );
+      await touchUserActivity(userId);
+      return res.status(200).json({
+        message: 'Recurring series moved to trash successfully',
+        task: deletedTask,
+      });
+    }
+
+    const currentRecurrence = toPlainObject(task.recurrence) || {};
+    const timeZone = currentRecurrence.timeZone || task.timeZone || 'UTC';
+    const occurrenceKey = getOccurrenceKey(req.body, timeZone);
+    if (!occurrenceKey) {
+      return res.status(400).json({ message: 'A valid occurrence is required.' });
+    }
+    const occurrence = getRecurringOccurrences({
+      task,
+      startKey: occurrenceKey,
+      endKey: occurrenceKey,
+      limit: 1,
+    })[0];
+    if (!occurrence) return res.status(404).json({ message: 'Recurring occurrence not found.' });
+
+    if (scope === 'single') {
+      upsertRecurrenceException(task, occurrenceKey, { cancelled: true });
+      const updatedTask = await task.save();
+      await touchUserActivity(userId);
+      return res.status(200).json({
+        message: 'Recurring occurrence cancelled',
+        task: updatedTask,
+      });
+    }
+
+    const usedBefore = countRecurringOccurrencesBefore({ task, occurrenceKey });
+    if (!usedBefore) {
+      task.isDeleted = true;
+      task.deletedAt = new Date();
+      await task.save();
+      await Attachment.updateMany(
+        { taskId: task._id, ownerId: userId, isDeleted: false },
+        { isDeleted: true, deletedAt: new Date() }
+      );
+      await touchUserActivity(userId);
+      return res.status(200).json({
+        message: 'Recurring series moved to trash successfully',
+        task,
+      });
+    }
+
+    task.recurrence.count = usedBefore;
+    task.recurrence.endDate = getPreviousDateKey(occurrenceKey);
+    task.recurrenceExceptions = (task.recurrenceExceptions || [])
+      .filter((entry) => entry.occurrenceKey < occurrenceKey);
+    const updatedTask = await task.save();
+    await touchUserActivity(userId);
+    return res.status(200).json({
+      message: 'Recurring occurrences cancelled',
+      task: updatedTask,
+    });
+  } catch (error) {
+    console.error('Error deleteRecurringTask:', error);
     return res.status(500).json({ message: 'Server error' });
   }
 };

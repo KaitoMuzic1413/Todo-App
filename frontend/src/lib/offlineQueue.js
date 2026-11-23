@@ -1,5 +1,14 @@
-import { createTask, deleteTask, restoreTask, toggleTaskStatus, updateTask } from './api';
-import { collectTaskSubtree, insertTaskTree, removeTaskTree, updateTaskTree } from './offlineTaskTree';
+import {
+  createRecurringTask,
+  createTask,
+  deleteRecurringTask,
+  deleteTask,
+  restoreTask,
+  toggleTaskStatus,
+  updateRecurringTask,
+  updateTask,
+} from './api.js';
+import { collectTaskSubtree, insertTaskTree, removeTaskTree, updateTaskTree } from './offlineTaskTree.js';
 
 const CACHE_PREFIX = 'kaito-offline-tasks-v1';
 const OUTBOX_PREFIX = 'kaito-offline-outbox-v1';
@@ -110,6 +119,9 @@ export const createOfflineTask = (payload) => ({
   startAt: payload.startAt || null,
   dueAt: payload.dueAt || null,
   estimatedMinutes: payload.estimatedMinutes ?? null,
+  recurrence: payload.recurrence || null,
+  seriesId: payload.seriesId || null,
+  recurrenceExceptions: payload.recurrenceExceptions || [],
   __offline: true,
 });
 
@@ -177,6 +189,26 @@ export const flushOfflineOperations = async (userId) => {
               if (queued.payload?.parentTaskId === temporaryId) queued.payload.parentTaskId = created._id;
             });
           }
+        } else if (operation.type === 'recurring-create') {
+          const response = await createRecurringTask({ ...operation.payload, userId });
+          const created = response.data;
+          if (created?._id && temporaryId) {
+            idMap.set(temporaryId, created._id);
+            cacheReplacedTaskId(userId, contentType, temporaryId, created);
+            remaining.forEach((queued) => {
+              if (queued.taskId === temporaryId) queued.taskId = created._id;
+            });
+          }
+        } else if (operation.type === 'recurring-update') {
+          if (!taskId?.startsWith('offline-')) {
+            const response = await updateRecurringTask(taskId, userId, operation.payload || {});
+            if (response.data?._id) cacheUpdatedTask(userId, contentType, response.data);
+          }
+        } else if (operation.type === 'recurring-delete') {
+          if (!taskId?.startsWith('offline-')) {
+            await deleteRecurringTask(taskId, userId, operation.payload || {});
+          }
+          if (taskId) cacheDeletedTask(userId, contentType, taskId);
         } else if (operation.type === 'toggle') {
           if (!taskId?.startsWith('offline-')) {
             const response = await toggleTaskStatus(taskId, userId);
@@ -201,7 +233,7 @@ export const flushOfflineOperations = async (userId) => {
         writeOutbox(userId, remaining);
       } catch (error) {
         const status = error?.response?.status;
-        const isRetryable = !error?.response || status === 408 || status === 429 || status >= 500;
+        const isRetryable = !error?.response || status === 408 || status === 409 || status === 429 || status >= 500;
         const attempts = (operation.attempts || 0) + 1;
 
         if (isRetryable && attempts < MAX_OPERATION_ATTEMPTS) {

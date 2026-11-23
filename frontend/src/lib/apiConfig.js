@@ -1,7 +1,8 @@
 const DEFAULT_PRODUCTION_API = 'https://todo-app-itr6.onrender.com/api';
 const SAME_ORIGIN_API = '/api';
 
-const configuredApiUrl = (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || '').trim();
+const importMetaEnv = import.meta.env || {};
+const configuredApiUrl = (importMetaEnv.VITE_API_BASE_URL || importMetaEnv.VITE_API_URL || '').trim();
 
 const isLoopbackApi = (value) => {
   try {
@@ -30,7 +31,7 @@ const resolveApiBaseUrl = () => {
   // An explicitly configured path (for example "/api") is always respected.
   if (configuredApiUrl.startsWith('/')) return configuredApiUrl;
 
-  if (import.meta.env.MODE === 'development') {
+  if (importMetaEnv.MODE === 'development') {
     // Use Vite's proxy so both localhost and phones on the LAN call the API
     // through the frontend origin instead of resolving localhost on the device.
     return configuredApiUrl && !isLoopbackApi(configuredApiUrl)
@@ -50,4 +51,5 @@ const resolveApiBaseUrl = () => {
 
 export const API_BASE_URL = resolveApiBaseUrl();
 
-export const API_ORIGIN = new URL(API_BASE_URL, window.location.origin).origin;
+const fallbackOrigin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin;
+export const API_ORIGIN = new URL(API_BASE_URL, fallbackOrigin).origin;

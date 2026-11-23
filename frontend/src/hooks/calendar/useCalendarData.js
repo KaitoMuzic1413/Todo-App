@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchCalendarNotes, fetchCalendarTasks, fetchTasks } from '@/lib/api';
-import { groupTasksByCalendarDay } from '@/lib/calendarUtils';
+import { expandRecurringCalendarTasks, groupTasksByCalendarDay } from '@/lib/calendarUtils';
 import { EMPTY_TASKS } from '@/lib/calendarPageHelpers';
 
 const useCalendarData = ({
@@ -28,7 +28,11 @@ const useCalendarData = ({
     enabled: Boolean(currentUser?._id),
   });
 
-  const tasks = taskQuery.data || EMPTY_TASKS;
+  const rawTasks = taskQuery.data || EMPTY_TASKS;
+  const tasks = useMemo(
+    () => expandRecurringCalendarTasks(rawTasks, calendarDays),
+    [rawTasks, calendarDays]
+  );
   const allTasks = allTasksQuery.data || EMPTY_TASKS;
   const taskByDate = useMemo(
     () => groupTasksByCalendarDay(tasks, calendarDays),
