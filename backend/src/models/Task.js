@@ -206,6 +206,7 @@ const taskSchema = new mongoose.Schema(
       default: null,
     },
     archivedAt: { type: Date, default: null },
+    cleanupClaimedAt: { type: Date, default: null, select: false },
   },
   { timestamps: true }
 );
@@ -218,7 +219,6 @@ taskSchema.index({ userId: 1, isDeleted: 1, completedAt: 1 });
 taskSchema.index({ userId: 1, isDeleted: 1, deletedAt: -1 });
 taskSchema.index({ userId: 1, deletedReason: 1, isDeleted: 1 });
 taskSchema.index({ userId: 1, recurrence: 1, startAt: 1 });
-taskSchema.index({ deletedAt: 1 }, { expireAfterSeconds: 2592000 });
 
 const Task = mongoose.model("Task", taskSchema);
 export default Task;

@@ -1,8 +1,9 @@
 import cors from 'cors';
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import { allowedOrigins, env, isAllowedOrigin } from './config/env.js';
 import { connectDB, ensureConnected } from './config/db.js';
-import { cleanupExpiredTrashTasks } from './controllers/tasksControllers.js';
+import { cleanupExpiredTrashTasks, ensureTaskTtlIndexRemoved } from './controllers/tasksControllers.js';
 import { cleanupInactiveUsers } from './controllers/usersControllers.js';
 import { cleanupExpiredTrashAttachments } from './controllers/attachmentsControllers.js';
 import { cleanupExpiredNotifications } from './controllers/notificationsController.js';
@@ -65,6 +66,7 @@ app.use(express.json({ limit: '2mb' }));
 app.get('/api/health', async (req, res) => {
   try {
     await connectDB();
+    await ensureTaskTtlIndexRemoved();
     res.status(200).json({
       status: 'ok',
       database: 'connected',
@@ -77,6 +79,42 @@ app.get('/api/health', async (req, res) => {
       database: 'disconnected',
       timestamp: new Date().toISOString(),
     });
+  }
+});
+
+// Cloudflare Cron invokes these jobs with a secret that is never exposed to browsers.
+app.post('/api/internal/jobs/:job', async (req, res, next) => {
+  const expectedSecret = process.env.INTERNAL_JOB_SECRET || '';
+  const providedSecret = req.get('X-Internal-Job-Secret') || '';
+  const expectedBuffer = Buffer.from(expectedSecret);
+  const providedBuffer = Buffer.from(providedSecret);
+  const secretMatches = expectedBuffer.length >= 32
+    && expectedBuffer.length === providedBuffer.length
+    && timingSafeEqual(expectedBuffer, providedBuffer);
+
+  if (!secretMatches) {
+    return res.status(401).json({ message: 'Unauthorized.' });
+  }
+
+  try {
+    await connectDB();
+
+    if (req.params.job === 'reminders') {
+      const [emailsSent, notificationsSent] = await Promise.all([
+        runDueTaskEmailReminders(),
+        runDueTaskNotifications(),
+      ]);
+      return res.status(200).json({ status: 'ok', emailsSent, notificationsSent });
+    }
+
+    if (req.params.job === 'maintenance') {
+      await runMaintenanceJobs();
+      return res.status(200).json({ status: 'ok' });
+    }
+
+    return res.status(404).json({ message: 'Scheduled job not found.' });
+  } catch (error) {
+    return next(error);
   }
 });
 
@@ -122,14 +160,24 @@ app.use((error, req, res, next) => {
 
 const runMaintenanceJobs = async () => {
   try {
-    const { deactivatedUsers, deactivatedTasks } = await cleanupInactiveUsers();
+    const {
+      deactivatedUsers,
+      deactivatedTasks,
+      deletedUsers,
+      deletedTasks,
+    } = await cleanupInactiveUsers();
     const expiredTrashTasks = await cleanupExpiredTrashTasks();
     const expiredTrashAttachments = await cleanupExpiredTrashAttachments();
     const expiredNotifications = await cleanupExpiredNotifications();
 
-    if (deactivatedUsers > 0 || deactivatedTasks > 0 || expiredTrashTasks > 0 || expiredTrashAttachments > 0 || expiredNotifications.deletedCount > 0) {
+    if (
+      deactivatedUsers > 0 || deactivatedTasks > 0
+      || deletedUsers > 0 || deletedTasks > 0
+      || expiredTrashTasks > 0 || expiredTrashAttachments > 0
+      || expiredNotifications.deletedCount > 0
+    ) {
       console.log(
-        `[Maintenance] Archived: ${deactivatedUsers} inactive users, ${deactivatedTasks} tasks, ${expiredTrashTasks} expired trash tasks, ${expiredTrashAttachments} expired trash attachments, ${expiredNotifications.deletedCount} expired notifications.`
+        `[Maintenance] Archived: ${deactivatedUsers} inactive users, ${deactivatedTasks} tasks, ${expiredTrashTasks} expired trash tasks, ${expiredTrashAttachments} expired trash attachments, ${expiredNotifications.deletedCount} expired notifications; deleted: ${deletedUsers} inactive users, ${deletedTasks} tasks.`
       );
     }
   } catch (error) {
@@ -137,7 +185,7 @@ const runMaintenanceJobs = async () => {
   }
 };
 
-if (!process.env.VERCEL) {
+if (process.env.RUN_SERVER !== 'false') {
   const startMaintenanceJobs = () => {
     runMaintenanceJobs();
     setInterval(runMaintenanceJobs, INACTIVE_ACCOUNT_CHECK_INTERVAL);
@@ -151,7 +199,11 @@ if (!process.env.VERCEL) {
     console.log(`Server running on port ${PORT}`);
     // Retry with backoff instead of crashing the process when MongoDB is
     // unreachable; maintenance jobs start once the database connects.
-    ensureConnected(startMaintenanceJobs);
+    if (process.env.RUN_MAINTENANCE_JOBS !== 'false') {
+      ensureConnected(startMaintenanceJobs);
+    } else {
+      console.log('Background jobs are delegated to the platform scheduler.');
+    }
   });
 }
 

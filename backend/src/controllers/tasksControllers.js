@@ -14,6 +14,11 @@ import {
   getSingleUnmergedSchedule,
   replaceCalendarOccurrenceSegments,
 } from '../utils/calendarOccurrences.js';
+import {
+  claimTaskForDeletion,
+  releaseTaskDeletionClaim,
+  TASK_DELETION_CLAIM_LEASE_MS,
+} from '../utils/taskCleanup.js';
 import GamificationEvent from '../models/GamificationEvent.js';
 import { checkTaskQuota, getQuotaSnapshot } from '../utils/premium.js';
 import {
@@ -45,7 +50,6 @@ const getUserFilter = (req) => {
 const getAuthenticatedUserId = (req) => req.user?.userId;
 
 const touchUserActivity = async (userId) => {
-  if (!userId) return;
   await User.findByIdAndUpdate(userId, { lastActiveAt: new Date() }, { returnDocument: 'after' });
 };
 
@@ -281,24 +285,64 @@ const getTrashDateFilter = ({ start, endExclusive, period }) => {
   return null;
 };
 
+export const ensureTaskTtlIndexRemoved = async () => {
+  if (legacyTaskTtlIndexRemoved) return;
+
+  try {
+    await Task.collection.dropIndex('deletedAt_1');
+  } catch (error) {
+    if (![26, 27].includes(error.code) && !['NamespaceNotFound', 'IndexNotFound'].includes(error.codeName)) throw error;
+  }
+
+  legacyTaskTtlIndexRemoved = true;
+};
+
 export const cleanupExpiredTrashTasks = async () => {
   try {
-    if (!legacyTaskTtlIndexRemoved) {
-      try {
-        await Task.collection.dropIndex('deletedAt_1');
-      } catch (error) {
-        if (error.code !== 27 && error.code !== 26 && error.codeName !== 'IndexNotFound' && error.codeName !== 'NamespaceNotFound') throw error;
-      }
-      legacyTaskTtlIndexRemoved = true;
-    }
+    await ensureTaskTtlIndexRemoved();
 
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const result = await Task.updateMany(
-      { isDeleted: true, archivedAt: null, deletedAt: { $lte: cutoff } },
-      { $set: { archivedAt: new Date() } }
-    );
+    const expiredTasks = await Task.find({
+      isDeleted: true,
+      archivedAt: null,
+      deletedAt: { $lte: cutoff },
+    }).select('_id userId deletedReason');
 
-    return result.modifiedCount || 0;
+    let archivedCount = 0;
+    for (const task of expiredTasks) {
+      const now = new Date();
+      const claimed = await claimTaskForDeletion(Task, {
+        taskId: task._id,
+        userId: task.userId,
+        now,
+        deletedBefore: cutoff,
+      });
+      if (!claimed) continue;
+
+      try {
+        const patch = buildArchivePatch({
+          reason: task.deletedReason || DELETE_REASON.MANUAL,
+          at: now,
+        });
+        const taskIds = await getSubtreeIds({ userId: task.userId, taskId: task._id, isDeleted: true });
+        await Promise.all([
+          Task.updateMany(
+            { _id: { $in: taskIds }, userId: task.userId, isDeleted: true, archivedAt: null },
+            { $set: patch }
+          ),
+          Attachment.updateMany(
+            { taskId: { $in: taskIds }, ownerId: task.userId, isDeleted: true, archivedAt: null },
+            { $set: patch }
+          ),
+        ]);
+        archivedCount += 1;
+      } catch (error) {
+        await releaseTaskDeletionClaim(Task, claimed);
+        console.error(`Expired task cleanup deferred for task ${task._id}:`, error);
+      }
+    }
+
+    return archivedCount;
   } catch (error) {
     console.error('Error cleanupExpiredTrashTasks:', error);
     return 0;
@@ -1203,7 +1247,28 @@ export const restoreTask = async (req, res) => {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    const patch = buildRestorePatch();
+    const staleClaimBefore = new Date(Date.now() - TASK_DELETION_CLAIM_LEASE_MS);
+    const patch = { ...buildRestorePatch(), cleanupClaimedAt: null };
+    const restoredTask = await Task.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        userId,
+        isDeleted: true,
+        archivedAt: null,
+        $or: [
+          { cleanupClaimedAt: null },
+          { cleanupClaimedAt: { $lte: staleClaimBefore } },
+        ],
+      },
+      { $set: patch },
+      { returnDocument: 'after' }
+    );
+    if (!restoredTask) {
+      const stillInTrash = await Task.exists({ _id: req.params.id, userId, isDeleted: true, archivedAt: null });
+      if (!stillInTrash) return res.status(404).json({ message: 'Task not found' });
+      return res.status(409).json({ message: 'This task is being permanently deleted. Try again shortly.' });
+    }
+
     const subtreeIds = await getSubtreeIds({ userId, taskId: req.params.id, isDeleted: true });
     const cascaded = await Task.find({
       _id: { $in: subtreeIds.slice(1) },
@@ -1213,20 +1278,14 @@ export const restoreTask = async (req, res) => {
       deletedReason: DELETE_REASON.PARENT,
     }).select('_id').lean();
     const restorableIds = cascaded.map((task) => task._id);
-
-    const restoredTask = await Task.findOneAndUpdate(
-      { _id: req.params.id, userId, isDeleted: true, archivedAt: null },
-      patch,
-      { returnDocument: 'after' }
-    );
-    if (!restoredTask) {
-      return res.status(409).json({ message: 'The task state changed. Please try again.' });
-    }
-
     const allRestoredIds = [existing._id, ...restorableIds];
+
     await Promise.all([
       restorableIds.length
-        ? Task.updateMany({ _id: { $in: restorableIds }, userId, isDeleted: true, archivedAt: null }, patch)
+        ? Task.updateMany(
+            { _id: { $in: restorableIds }, userId, isDeleted: true, archivedAt: null },
+            { $set: patch }
+          )
         : Promise.resolve(),
       Attachment.updateMany(
         {
@@ -1236,7 +1295,7 @@ export const restoreTask = async (req, res) => {
           archivedAt: null,
           deletedReason: DELETE_REASON.PARENT,
         },
-        patch
+        { $set: patch }
       ),
       adjustSubtreeXp({ userId, taskIds: allRestoredIds, action: 'award' }),
     ]);
@@ -1250,6 +1309,7 @@ export const restoreTask = async (req, res) => {
 };
 
 export const deletePermanentTask = async (req, res) => {
+  let claimedTask = null;
   try {
     const userId = getAuthenticatedUserId(req);
     const existing = await Task.findOne({ _id: req.params.id, userId, isDeleted: true, archivedAt: null });
@@ -1257,16 +1317,36 @@ export const deletePermanentTask = async (req, res) => {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    const at = new Date();
-    const patch = buildArchivePatch({ reason: existing.deletedReason || DELETE_REASON.MANUAL, at });
-    const taskIds = await getSubtreeIds({ userId, taskId: req.params.id, isDeleted: true });
+    const claimedAt = new Date();
+    claimedTask = await claimTaskForDeletion(Task, {
+      taskId: req.params.id,
+      userId,
+      now: claimedAt,
+    });
+    if (!claimedTask) {
+      const stillInTrash = await Task.exists({ _id: req.params.id, userId, isDeleted: true, archivedAt: null });
+      if (!stillInTrash) return res.status(404).json({ message: 'Task not found' });
+      return res.status(409).json({ message: 'This task is already being permanently deleted. Try again shortly.' });
+    }
+
+    const patch = buildArchivePatch({
+      reason: existing.deletedReason || DELETE_REASON.MANUAL,
+      at: claimedAt,
+    });
+    const taskIds = await getSubtreeIds({ userId, taskId: claimedTask._id, isDeleted: true });
     const archived = await Task.findOneAndUpdate(
-      { _id: req.params.id, userId, isDeleted: true, archivedAt: null },
+      {
+        _id: claimedTask._id,
+        userId,
+        isDeleted: true,
+        archivedAt: null,
+        cleanupClaimedAt: claimedTask.cleanupClaimedAt,
+      },
       { $set: patch },
       { returnDocument: 'after' }
     );
     if (!archived) {
-      return res.status(409).json({ message: 'The task state changed. Please try again.' });
+      throw new Error('Task changed while it was being permanently deleted.');
     }
 
     await Promise.all([
@@ -1283,6 +1363,13 @@ export const deletePermanentTask = async (req, res) => {
     await touchUserActivity(userId);
     return res.status(200).json({ message: 'Task archived', task: archived });
   } catch (error) {
+    if (claimedTask) {
+      try {
+        await releaseTaskDeletionClaim(Task, claimedTask);
+      } catch (releaseError) {
+        console.error('Could not release task deletion claim:', releaseError);
+      }
+    }
     console.error('Error deletePermanentTask:', error);
     return res.status(500).json({ message: 'Server error' });
   }
@@ -1295,17 +1382,69 @@ export const clearTrash = async (req, res) => {
       return res.status(400).json({ message: 'userId is required.' });
     }
 
+    const tasks = await Task.find({ userId, isDeleted: true, archivedAt: null })
+      .select('_id deletedReason');
     const at = new Date();
-    const patch = { $set: { archivedAt: at } };
-    const [taskResult, attachmentResult] = await Promise.all([
-      Task.updateMany({ userId, isDeleted: true, archivedAt: null }, patch),
-      Attachment.updateMany({ ownerId: userId, isDeleted: true, archivedAt: null }, patch),
-    ]);
+    let deletedCount = 0;
+    let attachmentCount = 0;
+    const failures = [];
+
+    for (const task of tasks) {
+      const claimed = await claimTaskForDeletion(Task, {
+        taskId: task._id,
+        userId,
+        now: new Date(),
+      });
+      if (!claimed) {
+        failures.push({ taskId: task._id, error: new Error('A cleanup claim is already active.') });
+        continue;
+      }
+
+      try {
+        const patch = buildArchivePatch({
+          reason: task.deletedReason || DELETE_REASON.MANUAL,
+          at,
+        });
+        const taskIds = await getSubtreeIds({ userId, taskId: task._id, isDeleted: true });
+        const [taskResult, attachmentResult] = await Promise.all([
+          Task.updateMany(
+            { _id: { $in: taskIds }, userId, isDeleted: true, archivedAt: null },
+            { $set: patch }
+          ),
+          Attachment.updateMany(
+            { taskId: { $in: taskIds }, ownerId: userId, isDeleted: true, archivedAt: null },
+            { $set: patch }
+          ),
+        ]);
+        deletedCount += taskResult.modifiedCount || 0;
+        attachmentCount += attachmentResult.modifiedCount || 0;
+      } catch (error) {
+        await releaseTaskDeletionClaim(Task, claimed);
+        failures.push({ taskId: task._id, error });
+      }
+    }
+
+    const remainingAttachments = await Attachment.updateMany(
+      { ownerId: userId, isDeleted: true, archivedAt: null },
+      { $set: { archivedAt: at } }
+    );
+    attachmentCount += remainingAttachments.modifiedCount || 0;
+
     await touchUserActivity(userId);
+    if (failures.length) {
+      failures.forEach(({ taskId, error }) => {
+        console.error(`Could not archive trash task ${taskId}:`, error);
+      });
+      return res.status(500).json({
+        message: 'Some tasks could not be archived or are already being cleaned up. Retry after the current operation finishes.',
+        deletedCount,
+      });
+    }
+
     return res.status(200).json({
       message: 'Trash cleared successfully',
-      deletedCount: taskResult.modifiedCount || 0,
-      attachmentCount: attachmentResult.modifiedCount || 0,
+      deletedCount,
+      attachmentCount,
     });
   } catch (error) {
     console.error('Error clearTrash:', error);

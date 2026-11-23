@@ -4,11 +4,13 @@ import Task from '../models/Task.js';
 import { checkAttachmentQuota } from '../utils/premium.js';
 import { validateFileSignature } from '../utils/fileValidation.js';
 import { buildArchivePatch, buildRestorePatch, buildTrashPatch, DELETE_REASON } from '../utils/deletion.js';
+import { deleteGridFsFileIfExists, deleteGridFsFilesSafely } from '../utils/deleteGridFsFiles.js';
+import { getAttachmentContentDisposition } from '../utils/attachmentHeaders.js';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const ALLOWED_TYPES = /^(image\/(jpeg|png|gif|webp|bmp|svg\+xml|heic|heif|avif)|audio\/(mpeg|wav|x-wav|ogg|aac|mp4|opus|flac|x-flac|x-ms-wma|midi|x-midi)|application\/(pdf|rtf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)|vnd\.ms-excel|vnd\.ms-powerpoint|json|xml)|text\/(plain|markdown|x-markdown|csv|xml))$/i;
+const ALLOWED_TYPES = /^(image\/(jpeg|png|gif|webp|bmp|heic|heif|avif)|audio\/(mpeg|wav|x-wav|ogg|aac|mp4|opus|flac|x-flac|x-ms-wma|midi|x-midi)|application\/(pdf|rtf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)|vnd\.ms-excel|vnd\.ms-powerpoint|json|xml)|text\/(plain|markdown|x-markdown|csv|xml))$/i;
 const ALLOWED_FILE_EXTENSIONS = new Set([
-  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif', 'avif',
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif',
   'mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wma', 'mid', 'midi',
   'txt', 'md', 'markdown', 'rtf', 'pdf', 'doc', 'docx', 'odt',
   'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp', 'csv', 'json', 'xml',
@@ -29,8 +31,27 @@ export const cleanupExpiredTrashAttachments = async () => {
       legacyAttachmentTtlIndexRemoved = true;
     }
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const expired = await Attachment.find({
+      isDeleted: true,
+      archivedAt: null,
+      deletedAt: { $lte: cutoff },
+    }).select('_id fileId taskId');
+
+    if (!expired.length) return 0;
+
+    // A trashed parent task owns the retention lifecycle of its attachments.
+    // Leave those files for task cleanup so a failed task deletion cannot be
+    // bypassed by this attachment-only cleanup pass.
+    const linkedTaskIds = [...new Set(expired.filter((item) => item.taskId).map((item) => String(item.taskId)))];
+    const trashedTasks = linkedTaskIds.length
+      ? await Task.find({ _id: { $in: linkedTaskIds }, isDeleted: true, archivedAt: null }).select('_id')
+      : [];
+    const trashedTaskIds = new Set(trashedTasks.map((task) => String(task._id)));
+    const eligible = expired.filter((item) => !item.taskId || !trashedTaskIds.has(String(item.taskId)));
+    if (!eligible.length) return 0;
+
     const result = await Attachment.updateMany(
-      { isDeleted: true, archivedAt: null, deletedAt: { $lte: cutoff } },
+      { _id: { $in: eligible.map((item) => item._id) } },
       { $set: { archivedAt: new Date() } }
     );
     return result.modifiedCount || 0;
@@ -54,6 +75,10 @@ export const deleteAttachmentRecords = async ({ taskId, ownerId }) => {
 };
 
 export const uploadAttachment = async (req, res) => {
+  let uploadFileId = null;
+  let uploadBucket = null;
+  let uploadAttempted = false;
+
   try {
     const ownerId = getOwnerId(req);
     const { taskId = null, title = '', description = '' } = req.body;
@@ -104,6 +129,10 @@ export const uploadAttachment = async (req, res) => {
 
     const fileId = new mongoose.Types.ObjectId();
     const bucket = getBucket();
+    uploadFileId = fileId;
+    uploadBucket = bucket;
+    uploadAttempted = true;
+
     await new Promise((resolve, reject) => {
       const uploadStream = bucket.openUploadStreamWithId(fileId, file.originalname, {
         metadata: { ownerId: String(ownerId), mimeType: file.mimetype },
@@ -137,8 +166,15 @@ export const uploadAttachment = async (req, res) => {
 
     return res.status(201).json({ attachment });
   } catch (error) {
-    console.error('Create upload URL error:', error);
-    return res.status(500).json({ message: error.message || 'Unable to prepare file upload.' });
+    if (uploadAttempted && uploadBucket && uploadFileId) {
+      try {
+        await deleteGridFsFileIfExists(uploadBucket, uploadFileId);
+      } catch (cleanupError) {
+        console.error('Could not clean up failed GridFS upload:', cleanupError);
+      }
+    }
+    console.error('Attachment upload failed:', error);
+    return res.status(500).json({ message: 'Unable to upload file.' });
   }
 };
 
@@ -245,13 +281,19 @@ export const deleteAttachmentPermanently = async (req, res) => {
       _id: req.params.id,
       ownerId: getOwnerId(req),
       isDeleted: true,
-      archivedAt: null,
     });
     if (!attachment) return res.status(404).json({ message: 'Attachment not found.' });
 
-    Object.assign(attachment, buildArchivePatch({ reason: attachment.deletedReason || DELETE_REASON.MANUAL }));
-    await attachment.save();
-    return res.status(200).json({ message: 'Attachment archived.' });
+    if (!attachment.archivedAt) {
+      Object.assign(attachment, buildArchivePatch({ reason: attachment.deletedReason || DELETE_REASON.MANUAL }));
+      await attachment.save();
+      return res.status(200).json({ message: 'Attachment archived.' });
+    }
+
+    // Do not remove the database record unless GridFS confirms deletion.
+    await deleteGridFsFileIfExists(getBucket(), attachment.fileId);
+    await attachment.deleteOne();
+    return res.status(200).json({ message: 'Attachment permanently deleted.' });
   } catch (error) {
     console.error('Permanent attachment deletion error:', error);
     return res.status(500).json({ message: 'Unable to permanently delete attachment.' });
@@ -260,11 +302,62 @@ export const deleteAttachmentPermanently = async (req, res) => {
 
 export const clearTrashAttachments = async (req, res) => {
   try {
-    const result = await Attachment.updateMany(
-      { ownerId: getOwnerId(req), isDeleted: true, archivedAt: null },
-      { $set: { archivedAt: new Date() } }
-    );
-    return res.status(200).json({ message: 'Deleted files cleared.', deletedCount: result.modifiedCount || 0 });
+    const ownerId = getOwnerId(req);
+    const attachments = await Attachment.find({
+      ownerId,
+      isDeleted: true,
+    }).select('_id fileId taskId archivedAt');
+
+    const linkedTaskIds = [...new Set(attachments.filter((item) => item.taskId).map((item) => String(item.taskId)))];
+    const trashedTasks = linkedTaskIds.length
+      ? await Task.find({ _id: { $in: linkedTaskIds }, isDeleted: true, archivedAt: null }).select('_id')
+      : [];
+    const trashedTaskIds = new Set(trashedTasks.map((task) => String(task._id)));
+    const eligible = attachments.filter((item) => !item.taskId || !trashedTaskIds.has(String(item.taskId)));
+    const skipped = attachments.filter((item) => !eligible.includes(item));
+
+    const pendingArchive = eligible.filter((item) => !item.archivedAt);
+    const alreadyArchived = eligible.filter((item) => item.archivedAt);
+    if (pendingArchive.length) {
+      await Attachment.updateMany(
+        { _id: { $in: pendingArchive.map((item) => item._id) } },
+        { $set: { archivedAt: new Date() } }
+      );
+    }
+
+    let deletedIds = [];
+    let failures = [];
+    if (alreadyArchived.length) {
+      const bucket = getBucket();
+      ({ deletedIds, failures } = await deleteGridFsFilesSafely(
+        alreadyArchived,
+        (fileId) => deleteGridFsFileIfExists(bucket, fileId)
+      ));
+
+      for (const failure of failures) {
+        console.error(`GridFS delete failed for attachment ${failure.id}:`, failure.error);
+      }
+
+      if (deletedIds.length) {
+        await Attachment.deleteMany({
+          _id: { $in: deletedIds },
+          ownerId,
+          isDeleted: true,
+        });
+      }
+    }
+
+    if (failures.length || skipped.length) {
+      return res.status(500).json({
+        message: 'Some files could not be cleared. Files linked to trashed tasks must be cleared with their parent tasks.',
+        deletedCount: deletedIds.length,
+      });
+    }
+
+    return res.status(200).json({
+      message: 'Deleted files cleared.',
+      deletedCount: pendingArchive.length + deletedIds.length,
+    });
   } catch (error) {
     console.error('Clear deleted attachments error:', error);
     return res.status(500).json({ message: 'Unable to clear deleted files.' });
@@ -284,8 +377,11 @@ export const downloadAttachment = async (req, res) => {
     const bucket = getBucket();
     const downloadStream = bucket.openDownloadStream(attachment.fileId);
     res.setHeader('Content-Type', attachment.mimeType);
-    const disposition = req.query.preview === 'true' ? 'inline' : 'attachment';
-    res.setHeader('Content-Disposition', `${disposition}; filename="${attachment.originalName.replace(/"/g, '')}"`);
+
+    res.setHeader(
+      'Content-Disposition',
+      getAttachmentContentDisposition(attachment.mimeType, attachment.originalName, req.query.preview === 'true')
+    );
     downloadStream.on('error', () => res.status(404).json({ message: 'File data not found.' }));
     downloadStream.pipe(res);
   } catch (error) {

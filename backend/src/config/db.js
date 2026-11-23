@@ -95,9 +95,9 @@ export const connectDB = async () => {
         throw new Error("MONGODB_CONNECTIONSTRING is required.");
     }
 
-    if (mongoose.connection.readyState === 1) {
-        return mongoose;
-    }
+  if (mongoose.connection.readyState === 1) {
+    return mongoose;
+  }
 
     // Share a single in-flight connection attempt so concurrent requests
     // (startup, health checks, API calls) cannot open duplicate connections.
