@@ -3,6 +3,7 @@ export const DELETE_REASON = Object.freeze({
   PARENT: 'parent',
   ACCOUNT: 'account',
   INACTIVE: 'inactive',
+  ADMIN: 'admin',
 });
 
 const MAX_CASCADE_DEPTH = 100;

@@ -29,8 +29,7 @@ import OfflineStatus from './components/OfflineStatus';
 import PushOptInBanner from './components/PushOptInBanner';
 import PushSubscriptionSync from './components/PushSubscriptionSync';
 import { fetchCurrentUser } from './lib/api';
-
-const LEGAL_ACCEPTANCE_VERSION = '2026-10-26';
+import { AUTH_CHANGED_EVENT, LEGAL_VERSION } from './lib/authSession';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -42,6 +41,7 @@ const queryClient = new QueryClient({
 });
 
 const ProtectedRoute = () => {
+  const location = useLocation();
   const storedUser = localStorage.getItem('todo-user');
   const user = (() => {
     if (!storedUser) return null;
@@ -55,11 +55,11 @@ const ProtectedRoute = () => {
   const token = localStorage.getItem('token');
 
   if (!user?._id || !token?.trim()) {
-    return <Navigate to='/signin' replace />;
+    return <Navigate to='/signin' replace state={{ from: location }} />;
   }
 
-  if (localStorage.getItem('todo-legal-accepted-version') !== LEGAL_ACCEPTANCE_VERSION) {
-    return <Navigate to='/signin' replace />;
+  if (localStorage.getItem('todo-legal-accepted-version') !== LEGAL_VERSION) {
+    return <Navigate to='/signin' replace state={{ from: location }} />;
   }
 
   return <Outlet />;
@@ -110,12 +110,18 @@ const AdminRoute = ({ children }) => {
 const RootRedirect = () => {
   const user = localStorage.getItem('todo-user');
   const token = localStorage.getItem('token');
-  const acceptedPolicies = localStorage.getItem('todo-legal-accepted-version') === LEGAL_ACCEPTANCE_VERSION;
+  const acceptedPolicies = localStorage.getItem('todo-legal-accepted-version') === LEGAL_VERSION;
   return <Navigate to={user && token && acceptedPolicies ? '/dashboard' : '/signin'} replace />;
 };
 
 function App() {
   const location = useLocation();
+
+  useEffect(() => {
+    const clearUserCache = () => queryClient.clear();
+    window.addEventListener(AUTH_CHANGED_EVENT, clearUserCache);
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, clearUserCache);
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>

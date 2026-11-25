@@ -8,7 +8,7 @@ export const createAccessToken = (user) => jwt.sign(
   { expiresIn: env.jwtExpiresIn }
 );
 
-export const verifyAccessToken = (token) => jwt.verify(token, env.jwtSecret);
+export const verifyAccessToken = (token) => jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] });
 
 export const createRefreshTokenValue = () => crypto.randomBytes(48).toString('base64url');
 

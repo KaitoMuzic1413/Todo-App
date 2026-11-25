@@ -3,8 +3,11 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, CircleAlert, LoaderCircle, MailCheck } from 'lucide-react';
 import AuthLayout from '@/components/AuthLayout';
 import { resendVerificationEmail, verifyEmail } from '@/lib/api';
+import { getStoredEmail } from '@/lib/authSession';
+import { useLanguage } from '@/lib/i18n';
 
 const VerifyEmailPage = () => {
+  const { t } = useLanguage();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
   const email = searchParams.get('email') || '';
@@ -21,19 +24,19 @@ const VerifyEmailPage = () => {
       .then(({ data }) => {
         if (!active) return;
         setStatus('success');
-        setMessage(data?.message || 'Email verified successfully.');
+        setMessage(data?.message || t.emailVerifySuccess);
       })
       .catch((error) => {
         if (!active) return;
         setStatus('error');
-        setMessage(error.response?.data?.message || 'This verification link is invalid or has expired.');
+        setMessage(error.response?.data?.message || t.emailVerifyLinkInvalid);
       });
 
     return () => { active = false; };
-  }, [email, token]);
+  }, [email, token, t.emailVerifySuccess, t.emailVerifyLinkInvalid]);
 
   const handleResend = async () => {
-    const targetEmail = email || sessionStorage.getItem('todo-auth-email') || '';
+    const targetEmail = email || getStoredEmail();
     if (!targetEmail) return;
     try {
       setResendState('sending');
@@ -41,12 +44,13 @@ const VerifyEmailPage = () => {
       setResendState('sent');
     } catch (error) {
       setResendState('error');
-      setMessage(error.response?.data?.message || 'Could not resend the verification email.');
+      setMessage(error.response?.data?.message || t.resendFailed);
     }
   };
 
   const isLoading = status === 'verifying';
   const isSuccess = status === 'success';
+  const storedEmail = getStoredEmail();
 
   return (
     <AuthLayout>
@@ -56,15 +60,15 @@ const VerifyEmailPage = () => {
             {isLoading ? <LoaderCircle className='h-8 w-8 animate-spin' /> : isSuccess ? <CheckCircle2 className='h-8 w-8' /> : status === 'error' || status === 'missing' ? <CircleAlert className='h-8 w-8' /> : <MailCheck className='h-8 w-8' />}
           </div>
           <h1 className='mt-5 text-3xl font-bold text-slate-900 dark:text-white'>
-            {isLoading ? 'Verifying email...' : isSuccess ? 'Email verified' : 'Verify your email'}
+            {isLoading ? t.verifyingEmail : isSuccess ? t.emailVerified : t.verifyEmailTitle}
           </h1>
           <p className='mt-2 text-sm text-slate-500 dark:text-slate-300'>
             {isLoading
-              ? 'Please wait while we confirm your address.'
+              ? t.verifyingEmailHelp
               : isSuccess
-                ? 'Your account is ready. You can sign in now.'
+                ? t.emailVerifiedHelp
                 : status === 'missing'
-                  ? 'Open the verification link from your email, or request a new one below.'
+                  ? t.verifyEmailMissingHelp
                   : message}
           </p>
         </div>
@@ -75,7 +79,7 @@ const VerifyEmailPage = () => {
 
         {resendState === 'sent' ? (
           <p className='mb-4 rounded-3xl bg-emerald-500/10 p-3 text-sm text-emerald-600 dark:text-emerald-300'>
-            If this account needs verification, a new email is on its way.
+            {t.resendEmailSent}
           </p>
         ) : null}
 
@@ -84,11 +88,11 @@ const VerifyEmailPage = () => {
             <button
               type='button'
               onClick={handleResend}
-              disabled={resendState === 'sending' || (!email && !sessionStorage.getItem('todo-auth-email'))}
+              disabled={resendState === 'sending' || (!email && !storedEmail)}
               className='inline-flex w-full items-center justify-center gap-2 rounded-3xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-violet-800 dark:bg-violet-500/10 dark:text-violet-200'
             >
               {resendState === 'sending' ? <LoaderCircle className='h-4 w-4 animate-spin' /> : <MailCheck className='h-4 w-4' />}
-              Resend verification email
+              {t.resendVerificationEmail}
             </button>
           ) : null}
 
@@ -96,7 +100,7 @@ const VerifyEmailPage = () => {
             to='/signin'
             className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition hover:-translate-y-0.5'
           >
-            Go to sign in
+            {t.goToSignIn}
           </Link>
         </div>
       </div>

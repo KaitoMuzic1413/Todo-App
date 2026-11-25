@@ -39,14 +39,8 @@ const isConfiguredAdmin = (email) => {
 
 const hasValidEmailShape = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-// Diagnostic logs intentionally use a short email fingerprint and IDs only.
-// Never log passwords, tokens, cookies, or raw request bodies.
-const emailFingerprint = (email) => crypto
-  .createHash('sha256')
-  .update(String(email || '').trim().toLowerCase())
-  .digest('hex')
-  .slice(0, 12);
-
+// Diagnostic logs intentionally use identifiers only.
+// Never log emails, passwords, tokens, cookies, or raw request bodies.
 const logAuthEvent = (level, event, details = {}) => {
   const fields = Object.entries(details)
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
@@ -112,7 +106,6 @@ const trySendVerificationEmail = async (user, context) => {
     logAuthEvent('warn', 'REGISTER_VERIFICATION_PENDING', {
       context,
       userId: String(user._id),
-      emailHash: emailFingerprint(user.email),
     });
     return false;
   }
@@ -127,6 +120,7 @@ const issueSession = async ({ user, req, res }) => {
     userId: user._id,
     tokenHash: hashRefreshToken(refreshToken),
     sessionVersion: user.sessionVersion || 0,
+    familyId: crypto.randomUUID(),
     expiresAt,
     createdByIp: req.ip || '',
     userAgent: getRequestUserAgent(req),
@@ -134,6 +128,12 @@ const issueSession = async ({ user, req, res }) => {
 
   setRefreshTokenCookie(res, refreshToken, expiresAt.getTime() - Date.now());
   return accessToken;
+};
+
+const revokeAllSessions = async (userId) => {
+  if (!userId) return;
+  await RefreshToken.deleteMany({ userId });
+  await User.updateOne({ _id: userId }, { $inc: { sessionVersion: 1 } });
 };
 
 export const register = async (req, res) => {
@@ -175,10 +175,7 @@ export const register = async (req, res) => {
     }
 
     if (user && user.password) {
-      logAuthEvent('warn', 'REGISTER_REJECTED', {
-        reason: 'account_exists',
-        emailHash: emailFingerprint(trimmedEmail),
-      });
+      logAuthEvent('warn', 'REGISTER_REJECTED', { reason: 'account_exists' });
       return res.status(409).json({
         exists: true,
         message: 'Account already exists. Please sign in instead.',
@@ -227,7 +224,6 @@ export const register = async (req, res) => {
 
     logAuthEvent('info', 'REGISTER_SUCCEEDED', {
       userId: String(user._id),
-      emailHash: emailFingerprint(trimmedEmail),
       verificationRequired,
     });
 
@@ -261,12 +257,10 @@ export const login = async (req, res) => {
     }
 
     const trimmedEmail = email.toLowerCase();
-    const emailHash = emailFingerprint(trimmedEmail);
     const user = await User.findOne({ email: trimmedEmail });
     const invalidCredentials = (reason) => {
       logAuthEvent('warn', 'LOGIN_REJECTED', {
         reason,
-        emailHash,
         ...(user?._id ? { userId: String(user._id) } : {}),
       });
       return res.status(401).json({
@@ -284,7 +278,6 @@ export const login = async (req, res) => {
     if (user.isDeleted) {
       logAuthEvent('warn', 'LOGIN_REJECTED', {
         reason: 'account_deactivated',
-        emailHash,
         userId: String(user._id),
       });
       return res.status(403).json({
@@ -297,7 +290,6 @@ export const login = async (req, res) => {
     if (env.emailVerificationRequired && user.emailVerified === false) {
       logAuthEvent('warn', 'LOGIN_REJECTED', {
         reason: 'email_not_verified',
-        emailHash,
         userId: String(user._id),
       });
       return res.status(403).json({
@@ -313,10 +305,7 @@ export const login = async (req, res) => {
 
     const token = await issueSession({ user, req, res });
 
-    logAuthEvent('info', 'LOGIN_SUCCEEDED', {
-      userId: String(user._id),
-      emailHash,
-    });
+    logAuthEvent('info', 'LOGIN_SUCCEEDED', { userId: String(user._id) });
 
     return res.status(200).json({
       message: 'Login successful.',
@@ -343,7 +332,6 @@ export const restoreAccount = async (req, res) => {
     }
 
     const trimmedEmail = email.toLowerCase();
-    const emailHash = emailFingerprint(trimmedEmail);
     const user = await User.findOne({ email: trimmedEmail });
     if (!user || !user.isDeleted || user.deletionReason !== 'self' || !user.password) {
       return res.status(404).json({
@@ -391,7 +379,7 @@ export const restoreAccount = async (req, res) => {
     ]);
 
     const token = await issueSession({ user: restored, req, res });
-    logAuthEvent('info', 'ACCOUNT_RESTORED', { userId: String(user._id), emailHash });
+    logAuthEvent('info', 'ACCOUNT_RESTORED', { userId: String(user._id) });
 
     return res.status(200).json({
       message: 'Account restored successfully.',
@@ -589,70 +577,110 @@ export const logout = async (req, res) => {
   try {
     const refreshToken = readCookie(req.headers?.cookie, REFRESH_TOKEN_COOKIE);
     if (refreshToken) {
-      const record = await RefreshToken.findOne({ tokenHash: hashRefreshToken(refreshToken) });
+      const tokenHash = hashRefreshToken(refreshToken);
+      const record = await RefreshToken.findOne({ tokenHash });
       if (record) {
-        await RefreshToken.deleteMany({ userId: record.userId });
-        await User.updateOne({ _id: record.userId }, { $inc: { sessionVersion: 1 } });
+        await RefreshToken.deleteOne({ _id: record._id });
       }
     }
 
     clearRefreshTokenCookie(res);
     return res.status(200).json({ message: 'Signed out.' });
   } catch (error) {
-    console.error('Logout error:', error);
+    logAuthError('LOGOUT_ERROR', error);
     clearRefreshTokenCookie(res);
-    return res.status(200).json({ message: 'Signed out.' });
+    return res.status(500).json({ message: 'Unable to sign out. Please try again.' });
   }
 };
 
 export const refreshSession = async (req, res) => {
-  const fail = () => {
+  let authenticatedUserId = null;
+  const fail = async ({ userId, code = 'REFRESH_TOKEN_INVALID' } = {}) => {
+    const targetUserId = userId || authenticatedUserId;
+    if (targetUserId) await revokeAllSessions(targetUserId);
     clearRefreshTokenCookie(res);
     return res.status(401).json({
-      code: 'REFRESH_TOKEN_INVALID',
+      code,
       message: 'Your session has expired. Please sign in again.',
     });
   };
 
   try {
     const refreshToken = readCookie(req.headers?.cookie, REFRESH_TOKEN_COOKIE);
-    if (!refreshToken) return fail();
+    if (!refreshToken) return await fail();
 
     const record = await RefreshToken.findOne({ tokenHash: hashRefreshToken(refreshToken) });
-    if (!record) return fail();
+    if (!record) return await fail();
 
     if (!record.expiresAt || record.expiresAt.getTime() <= Date.now()) {
       await record.deleteOne?.();
-      return fail();
+      return await fail();
     }
 
-    const user = await User.findById(record.userId).select('email name avatarUrl isAdmin sessionVersion isDeleted');
+    const user = await User.findById(record.userId).select(
+      'email name avatarUrl isAdmin sessionVersion isDeleted emailVerified'
+    );
     if (!user) {
       await record.deleteOne?.();
-      return fail();
+      return await fail();
     }
 
-    if (user.isDeleted) {
-      await RefreshToken.deleteMany({ userId: user._id });
-      return fail();
-    }
+    if (user.isDeleted) return await fail({ userId: user._id });
 
     if ((record.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
-      await RefreshToken.deleteMany({ userId: user._id });
-      return fail();
+      return await fail({ userId: user._id });
     }
 
-    const now = new Date();
-    const candidateToken = createRefreshTokenValue();
-    const _candidateHash = hashRefreshToken(candidateToken);
-    const candidateExpiresAt = getRefreshTokenExpiry();
+    if (env.emailVerificationRequired && user.emailVerified === false) {
+      return await fail({ userId: user._id });
+    }
 
+    authenticatedUserId = user._id;
+
+    const finishRefresh = async (nextToken, nextExpiresAt) => {
+      const nextHash = hashRefreshToken(nextToken);
+      await RefreshToken.updateOne(
+        { tokenHash: nextHash },
+        {
+          $setOnInsert: {
+            userId: user._id,
+            tokenHash: nextHash,
+            sessionVersion: user.sessionVersion || 0,
+            familyId: record.familyId || crypto.randomUUID(),
+            expiresAt: nextExpiresAt,
+            createdByIp: req.ip || '',
+            userAgent: getRequestUserAgent(req),
+          },
+        },
+        { upsert: true }
+      );
+
+      setRefreshTokenCookie(res, nextToken, Math.max(0, nextExpiresAt.getTime() - Date.now()));
+      return res.status(200).json({
+        token: createAccessToken(user),
+        user: publicUser(user),
+      });
+    };
+
+    const rotatedAtMs = record.rotatedAt?.getTime?.();
+    if (rotatedAtMs) {
+      if (Date.now() - rotatedAtMs > REFRESH_TOKEN_GRACE_MS) {
+        logAuthEvent('warn', 'REFRESH_TOKEN_REUSE', { userId: String(user._id) });
+        return await fail({ userId: user._id, code: 'REFRESH_TOKEN_REUSED' });
+      }
+      if (!record.replacementTokenEncrypted) return await fail({ userId: user._id });
+      const nextToken = decryptRefreshToken(record.replacementTokenEncrypted);
+      const nextExpiresAt = record.replacementTokenExpiresAt || getRefreshTokenExpiry();
+      return await finishRefresh(nextToken, nextExpiresAt);
+    }
+
+    const candidateToken = createRefreshTokenValue();
+    const candidateExpiresAt = getRefreshTokenExpiry();
     const claimed = await RefreshToken.findOneAndUpdate(
       { _id: record._id, rotatedAt: null },
       {
         $set: {
-          rotatedAt: now,
-          expiresAt: new Date(now.getTime() + REFRESH_TOKEN_GRACE_MS),
+          rotatedAt: new Date(),
           replacementTokenEncrypted: encryptRefreshToken(candidateToken),
           replacementTokenExpiresAt: candidateExpiresAt,
         },
@@ -660,41 +688,16 @@ export const refreshSession = async (req, res) => {
       { returnDocument: 'after' }
     );
 
-    let nextToken = candidateToken;
-    let nextExpiresAt = candidateExpiresAt;
+    if (claimed) return await finishRefresh(candidateToken, candidateExpiresAt);
 
-    if (!claimed) {
-      const rotated = await RefreshToken.findById(record._id);
-      if (!rotated?.replacementTokenEncrypted) return fail();
-      nextToken = decryptRefreshToken(rotated.replacementTokenEncrypted);
-      nextExpiresAt = rotated.replacementTokenExpiresAt || candidateExpiresAt;
-    }
-
-    const nextHash = hashRefreshToken(nextToken);
-    await RefreshToken.updateOne(
-      { tokenHash: nextHash },
-      {
-        $setOnInsert: {
-          userId: user._id,
-          tokenHash: nextHash,
-          sessionVersion: user.sessionVersion || 0,
-          expiresAt: nextExpiresAt,
-          createdByIp: req.ip || '',
-          userAgent: getRequestUserAgent(req),
-        },
-      },
-      { upsert: true }
-    );
-
-    setRefreshTokenCookie(res, nextToken, Math.max(0, nextExpiresAt.getTime() - Date.now()));
-
-    return res.status(200).json({
-      token: createAccessToken(user),
-      user: publicUser(user),
-    });
+    const rotated = await RefreshToken.findById(record._id);
+    if (!rotated?.replacementTokenEncrypted) return await fail({ userId: user._id });
+    const nextToken = decryptRefreshToken(rotated.replacementTokenEncrypted);
+    const nextExpiresAt = rotated.replacementTokenExpiresAt || candidateExpiresAt;
+    return await finishRefresh(nextToken, nextExpiresAt);
   } catch (error) {
-    console.error('Refresh session error:', error);
-    return fail();
+    logAuthError('REFRESH_SESSION_ERROR', error);
+    return await fail();
   }
 };
 

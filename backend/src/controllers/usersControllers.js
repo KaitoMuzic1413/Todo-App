@@ -14,8 +14,8 @@ import FocusSession from '../models/FocusSession.js';
 import GamificationEvent from '../models/GamificationEvent.js';
 import { sendEmail } from '../utils/email.js';
 import { validatePreferenceUpdates } from '../utils/userPreferences.js';
-import { deliverNewAccountNotifications } from '../utils/onboardingNotifications.js';
 import { deleteGridFsFileIfExists, deleteGridFsFilesSafely } from '../utils/deleteGridFsFiles.js';
+import { env } from '../config/env.js';
 
 const INACTIVE_ACCOUNT_DAYS = 90;
 const DELETION_NOTICE_DAYS = 3;
@@ -108,7 +108,7 @@ const deactivateUserData = async ({ userId, reason }) => {
   return tasks.modifiedCount || tasks.matchedCount || 0;
 };
 
-const deactivateUserAccount = async ({ user, reason }) => {
+const deactivateUserAccount = async ({ user, reason, dataReason = reason }) => {
   const now = new Date();
   const claimed = await User.findOneAndUpdate(
     { _id: user._id, isDeleted: false },
@@ -127,7 +127,7 @@ const deactivateUserAccount = async ({ user, reason }) => {
 
   const [, taskCount] = await Promise.all([
     RefreshToken.deleteMany({ userId: user._id }),
-    deactivateUserData({ userId: user._id, reason }),
+    deactivateUserData({ userId: user._id, reason: dataReason }),
   ]);
   return taskCount;
 };
@@ -140,7 +140,11 @@ export const deactivateCurrentUser = async (req, res) => {
     const user = await User.findOne({ _id: userId, isDeleted: false }).select('_id email');
     if (!user) return res.status(404).json({ message: 'User not found.' });
 
-    const taskCount = await deactivateUserAccount({ user, reason: 'self' });
+    const taskCount = await deactivateUserAccount({
+      user,
+      reason: 'self',
+      dataReason: DELETE_REASON.ACCOUNT,
+    });
     if (taskCount === null) return res.status(409).json({ message: 'The account state changed. Please try again.' });
 
     clearRefreshTokenCookie(res);
@@ -290,53 +294,125 @@ export const cleanupInactiveUsers = async () => {
   }
 };
 
-export const loginUserWithEmail = async (req, res) => {
-  try {
-    const { email } = req.body;
-
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ message: 'A valid email is required.' });
+const purgeUserRecords = async (user) => {
+  const attachments = await Attachment.find({ ownerId: user._id }).select('_id fileId');
+  if (attachments.length) {
+    if (!mongoose.connection.db) {
+      console.error(`Cannot purge user ${user._id}: GridFS is unavailable.`);
+      return false;
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
-    const safeName = normalizedEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
+    const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'attachments' });
+    const { deletedIds, failures } = await deleteGridFsFilesSafely(
+      attachments,
+      (fileId) => deleteGridFsFileIfExists(bucket, fileId)
+    );
 
-    let user = await User.findOne({ email: normalizedEmail, isDeleted: false });
-    let isNewAccount = false;
-    const adminEmail = process.env.ADMIN_EMAIL ? String(process.env.ADMIN_EMAIL).toLowerCase().trim() : null;
-
-    if (!user) {
-      user = await User.create({
-        email: normalizedEmail,
-        name: safeName || 'User',
-        lastActiveAt: new Date(),
-        isAdmin: adminEmail && adminEmail === normalizedEmail,
+    if (failures.length) {
+      failures.forEach(({ id, error }) => {
+        console.error(`Could not purge attachment ${id} for user ${user._id}:`, error);
       });
-      isNewAccount = true;
-    } else {
-      user.lastActiveAt = new Date();
-      user.inactiveDeletionNoticeSentAt = null;
-      if (adminEmail && user.email === adminEmail && !user.isAdmin) {
-        user.isAdmin = true;
-      }
-      await user.save();
+      return false;
     }
 
-    if (isNewAccount) await deliverNewAccountNotifications(user);
+    if (deletedIds.length) {
+      await Attachment.deleteMany({ _id: { $in: deletedIds }, ownerId: user._id });
+    }
+  }
+
+  await Promise.all([
+    Task.deleteMany({ userId: user._id }),
+    Attachment.deleteMany({ ownerId: user._id }),
+    CalendarNote.deleteMany({ userId: user._id }),
+    FocusSession.deleteMany({ userId: user._id }),
+    GamificationEvent.deleteMany({ userId: user._id }),
+    NotificationRecipient.deleteMany({ userId: user._id }),
+    Notification.deleteMany({
+      $or: [
+        { targetType: 'user', targetId: user._id },
+        { createdBy: user._id },
+      ],
+    }),
+    InviteCode.deleteMany({ createdBy: user._id }),
+    PushSubscription.deleteMany({ userId: user._id }),
+    RefreshToken.deleteMany({ userId: user._id }),
+  ]);
+  await InviteCode.updateMany(
+    { 'usedBy.userId': user._id },
+    { $pull: { usedBy: { userId: user._id } } }
+  );
+  await User.findByIdAndDelete(user._id);
+  return true;
+};
+
+export const adminDeactivateUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: 'A valid user id is required.' });
+    }
+    if (req.body?.confirmation !== 'DELETE') {
+      return res.status(400).json({ message: "Type DELETE to confirm deactivation." });
+    }
+    if (String(id) === String(req.user?.userId)) {
+      return res.status(400).json({ message: 'You cannot deactivate your own account here.' });
+    }
+
+    const user = await User.findOne({ _id: id, isDeleted: false });
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    const taskCount = await deactivateUserAccount({
+      user,
+      reason: DELETE_REASON.ADMIN,
+      dataReason: DELETE_REASON.ACCOUNT,
+    });
+    if (taskCount === null) {
+      return res.status(409).json({ message: 'The account state changed. Please try again.' });
+    }
 
     return res.status(200).json({
-      user: {
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        avatarUrl: user.avatarUrl || '',
-        isAdmin: !!user.isAdmin,
-        premium: user.premium || null,
-      },
+      message: 'Account deactivated.',
+      code: 'ACCOUNT_DEACTIVATED',
+      affectedTasks: taskCount,
     });
   } catch (error) {
-    console.error('Error loginUserWithEmail:', error);
-    return res.status(500).json({ message: 'Server error' });
+    console.error('Admin deactivate user error:', error);
+    return res.status(500).json({ message: 'Unable to deactivate the account.' });
+  }
+};
+
+export const adminPurgeUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: 'A valid user id is required.' });
+    }
+    if (req.body?.confirmation !== 'PURGE') {
+      return res.status(400).json({ message: "Type PURGE to confirm permanent deletion." });
+    }
+
+    const user = await User.findById(id);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    if (!user.isDeleted || ![DELETE_REASON.INACTIVE, DELETE_REASON.ADMIN].includes(user.deletionReason)) {
+      return res.status(409).json({ message: 'Only deactivated administrative or inactive accounts can be purged.' });
+    }
+
+    const retentionCutoff = new Date(Date.now() - env.deletedAccountRetentionDays * DAY_IN_MS);
+    if (!user.deletedAt || user.deletedAt > retentionCutoff) {
+      return res.status(409).json({
+        message: `Accounts can be purged after ${env.deletedAccountRetentionDays} days.`,
+      });
+    }
+
+    const purged = await purgeUserRecords(user);
+    if (!purged) {
+      return res.status(409).json({ message: 'Some linked files could not be removed. Purge was deferred.' });
+    }
+
+    return res.status(200).json({ message: 'Account and linked data permanently deleted.' });
+  } catch (error) {
+    console.error('Admin purge user error:', error);
+    return res.status(500).json({ message: 'Unable to purge the account.' });
   }
 };
 

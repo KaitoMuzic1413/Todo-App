@@ -6,43 +6,27 @@ import { toast } from 'sonner';
 import { LayoutShell } from '@/components/LayoutShell';
 import { Link } from 'react-router-dom';
 import { deactivateAccount, fetchCurrentUser, logoutUser, updateUserAvatar, updateUserProfile } from '@/lib/api';
+import { clearStoredSession, readStoredUser, storeSession } from '@/lib/authSession';
 import PushNotificationSettings from '@/components/PushNotificationSettings';
 import { useLanguage } from '@/lib/i18n';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 
-const getStoredUser = () => {
-  try {
-    return JSON.parse(localStorage.getItem('todo-user') || 'null');
-  } catch {
-    return null;
-  }
-};
-
-const clearLocalSession = () => {
-  [
-    'todo-user',
-    'todo-user-email',
-    'token',
-    'accessToken',
-    'user',
-    'todo-legal-accepted-version',
-  ].forEach((key) => localStorage.removeItem(key));
-  sessionStorage.clear();
-};
-
 const SettingsPage = () => {
   const { t, language, setLanguage } = useLanguage();
   const navigate = useNavigate();
-  const [currentUser, setCurrentUser] = useState(getStoredUser);
+  const [currentUser, setCurrentUser] = useState(readStoredUser);
   const [savedName, setSavedName] = useState(() => currentUser?.name || '');
   const [name, setName] = useState(() => currentUser?.name || '');
   const [isEditingName, setIsEditingName] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isDeactivateStep, setIsDeactivateStep] = useState(false);
   const [deactivateConfirmation, setDeactivateConfirmation] = useState('');
   const [isDeactivating, setIsDeactivating] = useState(false);
   const avatarInputRef = useRef(null);
+  const isLoggingOutRef = useRef(false);
+  const isDeactivatingRef = useRef(false);
   const { preferences, hasLoadedPreferences, savePreferences } = useUserPreferences(currentUser?._id);
   const selectedAccent = hasLoadedPreferences ? preferences.accent : (localStorage.getItem('todo-accent') || 'violet');
 
@@ -54,46 +38,60 @@ const SettingsPage = () => {
     let active = true;
     fetchCurrentUser().then(({ data }) => {
       if (!active) return;
-      const updatedUser = { ...getStoredUser(), ...data.user };
-      localStorage.setItem('todo-user', JSON.stringify(updatedUser));
+      const updatedUser = { ...readStoredUser(), ...data.user };
+      storeSession({ user: updatedUser });
       setCurrentUser(updatedUser);
       setSavedName(updatedUser.name || '');
       setName(updatedUser.name || '');
-      window.dispatchEvent(new Event('todo-auth-changed'));
     }).catch(() => {});
     return () => { active = false; };
   }, []);
 
   const handleLogout = async () => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+    setIsLoggingOut(true);
     try {
       await logoutUser();
     } catch {
       // The local session is cleared even if the server is unreachable.
+    } finally {
+      clearStoredSession({ reason: 'logout' });
+      navigate('/signin', { replace: true });
+      isLoggingOutRef.current = false;
+      setIsLoggingOut(false);
     }
-    clearLocalSession();
-    window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason: 'logout' } }));
-    navigate('/signin', { replace: true });
   };
 
   const handleDeactivateAccount = async () => {
+    if (isDeactivatingRef.current) return;
     if (!currentUser?._id || deactivateConfirmation.trim().toLowerCase() !== currentUser.email?.toLowerCase()) {
       toast.error(t.deactivateAccountHint);
       return;
     }
 
+    isDeactivatingRef.current = true;
+    setIsDeactivating(true);
+    let deactivated = false;
+
     try {
-      setIsDeactivating(true);
       await deactivateAccount();
-      clearLocalSession();
-      window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason: 'deactivated' } }));
-      navigate('/signin', { replace: true, state: { accountDeactivated: true } });
-      toast.success(t.accountDeactivated);
+      deactivated = true;
     } catch (error) {
-      if (error.response?.data?.code !== 'ACCOUNT_DEACTIVATED') {
+      if (error.response?.data?.code === 'ACCOUNT_DEACTIVATED') {
+        deactivated = true;
+      } else {
         toast.error(error.response?.data?.message || t.deactivateAccountFailed);
       }
     } finally {
+      isDeactivatingRef.current = false;
       setIsDeactivating(false);
+    }
+
+    if (deactivated) {
+      clearStoredSession({ reason: 'deactivated' });
+      navigate('/signin', { replace: true, state: { accountDeactivated: true } });
+      toast.success(t.accountDeactivated);
     }
   };
 
@@ -121,10 +119,9 @@ const SettingsPage = () => {
         reader.readAsDataURL(file);
       });
       const response = await updateUserAvatar(avatarUrl);
-      const updatedUser = { ...getStoredUser(), ...response.data.user };
-      localStorage.setItem('todo-user', JSON.stringify(updatedUser));
+      const updatedUser = { ...readStoredUser(), ...response.data.user };
+      storeSession({ user: updatedUser });
       setCurrentUser(updatedUser);
-      window.dispatchEvent(new Event('todo-auth-changed'));
       toast.success(language === 'vi' ? 'Đã cập nhật ảnh đại diện.' : 'Profile picture updated.');
     } catch (error) {
       toast.error(error.response?.data?.message || (language === 'vi' ? 'Không thể cập nhật ảnh đại diện.' : 'Could not update profile picture.'));
@@ -144,13 +141,12 @@ const SettingsPage = () => {
     try {
       setIsSaving(true);
       const response = await updateUserProfile(trimmedName);
-      const updatedUser = { ...getStoredUser(), ...response.data.user };
-      localStorage.setItem('todo-user', JSON.stringify(updatedUser));
+      const updatedUser = { ...readStoredUser(), ...response.data.user };
+      storeSession({ user: updatedUser });
       setCurrentUser(updatedUser);
       setSavedName(updatedUser.name || trimmedName);
       setName(updatedUser.name || trimmedName);
       setIsEditingName(false);
-      window.dispatchEvent(new Event('todo-auth-changed'));
       toast.success(t.nameUpdated);
     } catch (error) {
       toast.error(error.response?.data?.message || t.nameUpdateFailed);
@@ -286,9 +282,10 @@ const SettingsPage = () => {
               <button
                 type='button'
                 onClick={handleLogout}
+                disabled={isLoggingOut}
                 aria-label={t.signOut}
                 title={t.signOut}
-                className='flex h-12 w-12 items-center justify-center rounded-3xl border border-white/20 bg-white/10 text-white transition hover:bg-rose-500/25 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/30'
+                className='flex h-12 w-12 items-center justify-center rounded-3xl border border-white/20 bg-white/10 text-white transition hover:bg-rose-500/25 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white/30 disabled:cursor-wait disabled:opacity-60'
               >
                 <LogOut className='h-5 w-5' />
               </button>

@@ -68,10 +68,7 @@ const verifyToken = async (req, res, next) => {
   }
 
   const currentSessionVersion = user.sessionVersion ?? 0;
-  if (
-    decoded.sessionVersion !== undefined &&
-    decoded.sessionVersion !== currentSessionVersion
-  ) {
+  if (!Number.isInteger(decoded.sessionVersion) || decoded.sessionVersion !== currentSessionVersion) {
     return res.status(401).json({
       message: 'Session revoked. Please sign in again.',
       code: 'SESSION_REVOKED',

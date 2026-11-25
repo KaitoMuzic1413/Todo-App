@@ -29,10 +29,13 @@ const INACTIVE_ACCOUNT_CHECK_INTERVAL = 60 * 60 * 1000;
 
 const app = express();
 
-app.set('trust proxy', 1);
+app.set('trust proxy', env.trustProxy ? 1 : false);
 
-const hasWildcardOrigin = env.extraCorsOrigins.includes('*')
-  || process.env.CORS_ALLOW_ALL === 'true';
+const hasWildcardOrigin = !env.isProduction
+  && (env.extraCorsOrigins.includes('*') || process.env.CORS_ALLOW_ALL === 'true');
+const corsPatterns = env.isProduction
+  ? env.extraCorsOrigins.filter((pattern) => pattern !== '*')
+  : env.extraCorsOrigins;
 
 const originMatchesPattern = (origin, pattern) => {
   if (!pattern.includes('*')) return false;
@@ -43,7 +46,7 @@ const originMatchesPattern = (origin, pattern) => {
 const isOriginAllowed = (origin) => {
   if (!origin) return true;
   if (hasWildcardOrigin || allowedOrigins.has(origin) || isAllowedOrigin(origin)) return true;
-  return env.extraCorsOrigins.some((pattern) => originMatchesPattern(origin, pattern));
+  return corsPatterns.some((pattern) => originMatchesPattern(origin, pattern));
 };
 
 const corsOptions = {

@@ -102,7 +102,7 @@ test('CORS allowlist includes the app origin but never the opaque null origin', 
   const script = `import('${envModuleUrl}').then(({ allowedOrigins }) => {
     if (allowedOrigins.has('null')) process.exit(3);
     if (!allowedOrigins.has('https://app.example.com')) process.exit(4);
-    if (!allowedOrigins.has('capacitor://localhost')) process.exit(5);
+    if (!allowedOrigins.has('tauri://localhost')) process.exit(5);
   })`;
 
   const result = spawnSync(
@@ -115,7 +115,7 @@ test('CORS allowlist includes the app origin but never the opaque null origin', 
         NODE_ENV: 'development',
         MONGODB_CONNECTIONSTRING: 'mongodb://127.0.0.1:27017/test',
         FRONTEND_URL: 'https://app.example.com',
-        CORS_ORIGINS: 'capacitor://localhost,tauri://localhost',
+        CORS_ORIGINS: 'tauri://localhost',
         JWT_SECRET: 'a'.repeat(40),
         OTP_SECRET: 'b'.repeat(40),
       },

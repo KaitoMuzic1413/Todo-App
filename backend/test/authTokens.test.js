@@ -18,6 +18,7 @@ const {
 } = await import('../src/utils/authTokens.js');
 const { default: verifyToken } = await import('../src/middleware/authMiddleware.js');
 const { requireTrustedOrigin } = await import('../src/middleware/requestGuards.js');
+const { default: User } = await import('../src/models/User.js');
 
 const fakeResponse = () => ({
   statusCode: null,
@@ -73,6 +74,42 @@ test('legacy tokens without the access type are rejected before any user lookup'
   assert.equal(nextCalled, false);
   assert.equal(res.statusCode, 401);
   assert.equal(res.body.message, 'Token invalid or expired!');
+});
+
+test('access tokens without a session version are rejected even when the type is valid', async (t) => {
+  const token = jwt.sign(
+    { userId: '507f1f77bcf86cd799439011', type: 'access' },
+    process.env.JWT_SECRET,
+    { expiresIn: '15m' }
+  );
+  t.mock.method(User, 'findById', () => ({
+    select: async () => ({
+      _id: '507f1f77bcf86cd799439011',
+      sessionVersion: 0,
+      lastActiveAt: new Date(),
+    }),
+  }));
+  const req = { headers: { authorization: `Bearer ${token}` } };
+  const res = fakeResponse();
+  let nextCalled = false;
+
+  await verifyToken(req, res, () => {
+    nextCalled = true;
+  });
+
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.code, 'SESSION_REVOKED');
+});
+
+test('access tokens signed with another algorithm are rejected', () => {
+  const token = jwt.sign(
+    { userId: '507f1f77bcf86cd799439011', sessionVersion: 0, type: 'access' },
+    process.env.JWT_SECRET,
+    { expiresIn: '15m', algorithm: 'HS384' }
+  );
+
+  assert.throws(() => verifyAccessToken(token), /algorithm/i);
 });
 
 test('cookie-auth requests require the application header and an allowed origin', () => {

@@ -12,6 +12,7 @@ const { default: User } = await import('../src/models/User.js');
 const { logout, refreshSession } = await import('../src/controllers/authControllers.js');
 
 const USER_ID = '507f1f77bcf86cd799439011';
+const RECORD_ID = '507f1f77bcf86cd799439012';
 const REFRESH_TOKEN = 'refresh-token-value';
 
 const createResponse = () => ({
@@ -43,8 +44,9 @@ const createRequest = () => ({
   },
 });
 
-test('logout revokes every refresh token and bumps the session version', async (t) => {
-  const findOne = t.mock.method(RefreshToken, 'findOne', async () => ({ userId: USER_ID }));
+test('logout revokes only the current refresh session', async (t) => {
+  const findOne = t.mock.method(RefreshToken, 'findOne', async () => ({ _id: RECORD_ID, userId: USER_ID }));
+  const deleteOne = t.mock.method(RefreshToken, 'deleteOne', async () => ({ deletedCount: 1 }));
   const deleteMany = t.mock.method(RefreshToken, 'deleteMany', async () => ({ deletedCount: 3 }));
   const updateOne = t.mock.method(User, 'updateOne', async () => ({ modifiedCount: 1 }));
   const res = createResponse();
@@ -52,14 +54,26 @@ test('logout revokes every refresh token and bumps the session version', async (
   await logout(createRequest(), res);
 
   assert.equal(findOne.mock.callCount(), 1);
-  assert.equal(deleteMany.mock.callCount(), 1);
-  assert.deepEqual(deleteMany.mock.calls[0].arguments[0], { userId: USER_ID });
-  assert.equal(updateOne.mock.callCount(), 1);
-  assert.deepEqual(updateOne.mock.calls[0].arguments[0], { _id: USER_ID });
-  assert.deepEqual(updateOne.mock.calls[0].arguments[1], { $inc: { sessionVersion: 1 } });
+  assert.equal(deleteOne.mock.callCount(), 1);
+  assert.deepEqual(deleteOne.mock.calls[0].arguments[0], { _id: RECORD_ID });
+  assert.equal(deleteMany.mock.callCount(), 0);
+  assert.equal(updateOne.mock.callCount(), 0);
   assert.equal(res.statusCode, 200);
   assert.equal(res.clearedCookie.name, 'todo_refresh');
   assert.equal(res.clearedCookie.options.httpOnly, true);
+});
+
+test('logout returns 500 when session revocation fails', async (t) => {
+  t.mock.method(RefreshToken, 'findOne', async () => {
+    throw new Error('database unavailable');
+  });
+  const res = createResponse();
+
+  await logout(createRequest(), res);
+
+  assert.equal(res.statusCode, 500);
+  assert.equal(res.body.message, 'Unable to sign out. Please try again.');
+  assert.equal(res.clearedCookie.name, 'todo_refresh');
 });
 
 test('refresh rejects an expired token and removes it', async (t) => {
@@ -71,12 +85,16 @@ test('refresh rejects an expired token and removes it', async (t) => {
       deleted = true;
     },
   }));
+  const deleteMany = t.mock.method(RefreshToken, 'deleteMany', async () => ({ deletedCount: 1 }));
+  const updateOne = t.mock.method(User, 'updateOne', async () => ({ modifiedCount: 1 }));
   const res = createResponse();
 
   await refreshSession(createRequest(), res);
 
   assert.equal(res.statusCode, 401);
   assert.equal(deleted, true);
+  assert.equal(deleteMany.mock.callCount(), 0);
+  assert.equal(updateOne.mock.callCount(), 0);
   assert.equal(res.cookieCall, null);
   assert.equal(res.clearedCookie.name, 'todo_refresh');
 });
@@ -91,6 +109,7 @@ test('refresh revokes all sessions when the token session version is stale', asy
     select: async () => ({ _id: USER_ID, sessionVersion: 1 }),
   }));
   const deleteMany = t.mock.method(RefreshToken, 'deleteMany', async () => ({ deletedCount: 2 }));
+  const updateOne = t.mock.method(User, 'updateOne', async () => ({ modifiedCount: 1 }));
   const res = createResponse();
 
   await refreshSession(createRequest(), res);
@@ -98,15 +117,42 @@ test('refresh revokes all sessions when the token session version is stale', asy
   assert.equal(res.statusCode, 401);
   assert.equal(deleteMany.mock.callCount(), 1);
   assert.deepEqual(deleteMany.mock.calls[0].arguments[0], { userId: USER_ID });
+  assert.equal(updateOne.mock.callCount(), 1);
+  assert.equal(res.clearedCookie.name, 'todo_refresh');
+});
+
+test('refresh revokes every session when a rotated token is replayed after the grace period', async (t) => {
+  t.mock.method(RefreshToken, 'findOne', async () => ({
+    _id: RECORD_ID,
+    userId: USER_ID,
+    sessionVersion: 0,
+    expiresAt: new Date(Date.now() + 60_000),
+    rotatedAt: new Date(Date.now() - 61_000),
+    replacementTokenEncrypted: null,
+  }));
+  t.mock.method(User, 'findById', () => ({
+    select: async () => ({ _id: USER_ID, sessionVersion: 0, isDeleted: false }),
+  }));
+  const deleteMany = t.mock.method(RefreshToken, 'deleteMany', async () => ({ deletedCount: 2 }));
+  const updateOne = t.mock.method(User, 'updateOne', async () => ({ modifiedCount: 1 }));
+  const res = createResponse();
+
+  await refreshSession(createRequest(), res);
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.code, 'REFRESH_TOKEN_REUSED');
+  assert.equal(deleteMany.mock.callCount(), 1);
+  assert.equal(updateOne.mock.callCount(), 1);
   assert.equal(res.clearedCookie.name, 'todo_refresh');
 });
 
 test('concurrent refresh requests reuse one atomically rotated successor token', async (t) => {
   const record = {
-    _id: '507f1f77bcf86cd799439012',
+    _id: RECORD_ID,
     userId: USER_ID,
     sessionVersion: 0,
     expiresAt: new Date(Date.now() + 60_000),
+    familyId: 'family-1',
     rotatedAt: null,
     replacementTokenEncrypted: null,
     replacementTokenExpiresAt: null,
@@ -145,7 +191,7 @@ test('concurrent refresh requests reuse one atomically rotated successor token',
   assert.equal(firstResponse.statusCode, 200);
   assert.equal(secondResponse.statusCode, 200);
   assert.ok(record.rotatedAt instanceof Date);
-  assert.ok(record.expiresAt.getTime() <= Date.now() + 61_000);
+  assert.ok(record.expiresAt.getTime() > Date.now() + 30_000);
   assert.ok(record.replacementTokenEncrypted);
   assert.equal(typeof firstResponse.body.token, 'string');
   assert.equal(firstResponse.body.user.email, 'user@example.com');
@@ -153,5 +199,6 @@ test('concurrent refresh requests reuse one atomically rotated successor token',
   assert.equal(firstResponse.cookieCall.options.httpOnly, true);
   assert.equal(secondResponse.cookieCall.value, firstResponse.cookieCall.value);
   assert.equal(insertedSessions.size, 1);
+  assert.equal(insertedSessions.values().next().value.familyId, 'family-1');
   assert.equal(upsert.mock.callCount(), 2);
 });

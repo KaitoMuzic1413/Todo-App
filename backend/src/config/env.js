@@ -101,6 +101,8 @@ const buildEnv = () => {
     otpSecret: readSecret('OTP_SECRET'),
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || '15m',
     refreshTokenTtlDays: parsePositiveInteger(process.env.REFRESH_TOKEN_TTL_DAYS, 30),
+    deletedAccountRetentionDays: parsePositiveInteger(process.env.DELETED_ACCOUNT_RETENTION_DAYS, 30),
+    trustProxy: process.env.TRUST_PROXY === 'true' || (nodeEnv !== 'production' && process.env.TRUST_PROXY !== 'false'),
     frontendUrl: readUrl('FRONTEND_URL'),
     extraCorsOrigins: readOptionalList('CORS_ORIGINS'),
     adminEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
@@ -123,7 +125,6 @@ const normalizeOrigin = (value) => {
 
 const DESKTOP_ORIGINS = [
   'https://localhost',
-  'capacitor://localhost',
   'tauri://localhost',
   'http://tauri.localhost',
   'https://tauri.localhost',

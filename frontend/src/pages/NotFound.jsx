@@ -1,14 +1,13 @@
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '@/lib/i18n';
-
-const LEGAL_ACCEPTANCE_VERSION = '2026-10-26';
+import { LEGAL_VERSION } from '@/lib/authSession';
 
 const getSafeHomeTarget = () => {
   try {
     const user = JSON.parse(localStorage.getItem('todo-user') || 'null');
     const token = localStorage.getItem('token');
     const acceptedPolicies =
-      localStorage.getItem('todo-legal-accepted-version') === LEGAL_ACCEPTANCE_VERSION;
+      localStorage.getItem('todo-legal-accepted-version') === LEGAL_VERSION;
 
     if (user?._id && token?.trim() && acceptedPolicies) return '/dashboard';
   } catch {

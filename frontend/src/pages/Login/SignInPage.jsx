@@ -3,42 +3,48 @@ import { useLanguage } from '@/lib/i18n';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { ArrowRight, LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-react';
 import { loginWithEmail, restoreAccount } from '@/lib/api';
+import { LEGAL_VERSION, storeSession } from '@/lib/authSession';
 import AuthLayout from '@/components/AuthLayout';
 import PolicyConsentModal from '@/components/PolicyConsentModal';
+
+const PUBLIC_ROUTES = new Set(['/signin', '/signup', '/forgot-password', '/reset-password', '/verify-email']);
+
+const getPostLoginTarget = (location) => {
+  const fromPath = location.state?.from?.pathname;
+  const fromSearch = location.state?.from?.search || '';
+  const queryFrom = new URLSearchParams(location.search).get('from');
+  const requested = queryFrom || fromPath;
+
+  if (typeof requested !== 'string' || !requested.startsWith('/') || requested.startsWith('//')) {
+    return '/dashboard';
+  }
+
+  const pathname = requested.split('?')[0];
+  if (PUBLIC_ROUTES.has(pathname)) return '/dashboard';
+
+  const hasQuery = requested.includes('?');
+  return `${requested}${!hasQuery && fromSearch && requested === fromPath ? fromSearch : ''}`;
+};
 
 const SignInPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { language, t } = useLanguage();
-  const isVietnamese = language === 'vi';
+  const { t } = useLanguage();
   const [email, setEmail] = useState(() => sessionStorage.getItem('todo-auth-email') || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const passwordInputRef = useRef(null);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [acceptedPolicies, setAcceptedPolicies] = useState(() => localStorage.getItem('todo-legal-accepted-version') === '2026-10-26');
+  const [acceptedPolicies, setAcceptedPolicies] = useState(() => localStorage.getItem('todo-legal-accepted-version') === LEGAL_VERSION);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [pendingLoginResponse, setPendingLoginResponse] = useState(null);
   const isFormValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && password.length > 0;
 
   const completeLogin = (res) => {
     const rawUser = res.data?.user || res.data;
-    const safeUser = { ...(rawUser || {}) };
-    delete safeUser.password;
-
-    localStorage.setItem('todo-user', JSON.stringify(safeUser));
-
-    if (safeUser?.email) {
-      localStorage.setItem('todo-user-email', safeUser.email);
-    }
-    sessionStorage.removeItem('todo-auth-email');
-    if (res.data?.token) {
-      localStorage.setItem('token', res.data.token);
-    }
-
-    window.dispatchEvent(new Event('todo-auth-changed'));
-    navigate('/dashboard', { replace: true });
+    storeSession({ token: res.data?.token, user: rawUser });
+    navigate(getPostLoginTarget(location), { replace: true });
   };
 
   const handleSubmit = async (event) => {
@@ -87,28 +93,28 @@ const SignInPage = () => {
       }
 
       if (!response) {
-        setError('Cannot reach the server. Check your connection and try again.');
+        setError(t.networkError);
         return;
       }
 
       if (response.status === 429) {
-        setError(data?.message || 'Too many sign-in attempts. Please try again later.');
+        setError(data?.message || t.tooManyAttempts);
         return;
       }
 
       if (response.status >= 500) {
-        setError(data?.message || 'The server could not complete sign-in. Please try again shortly.');
+        setError(data?.message || t.signInServerError);
         return;
       }
 
-      setError(data?.message || 'Invalid email or password.');
+      setError(data?.message || t.invalidCredentials);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleAcceptPolicies = () => {
-    localStorage.setItem('todo-legal-accepted-version', '2026-10-26');
+    localStorage.setItem('todo-legal-accepted-version', LEGAL_VERSION);
     setAcceptedPolicies(true);
     setShowPolicyModal(false);
 
@@ -127,10 +133,10 @@ const SignInPage = () => {
             <LogIn className='h-8 w-8' />
           </div>
           <h1 className='mt-5 text-3xl font-bold text-slate-900 dark:text-white'>
-            Sign In
+            {t.signInTitle}
           </h1>
           <p className='mt-2 text-sm text-slate-500 dark:text-slate-300'>
-            Welcome back! Please enter your details.
+            {t.signInWelcome}
           </p>
         </div>
 
@@ -143,24 +149,22 @@ const SignInPage = () => {
 
         <form id='signin-form' onSubmit={handleSubmit} className='space-y-4'>
           <label className='block text-sm font-medium text-slate-700 dark:text-slate-200'>
-            Email address
+            {t.emailAddress}
             <div className='relative mt-2'>
               <Mail className='absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400' />
               <input
                 type='email'
                 value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  sessionStorage.setItem('todo-auth-email', e.target.value);
-                }}
-                placeholder='name@example.com'
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete='email'
+                placeholder={t.emailPlaceholder}
                 className='h-12 w-full rounded-3xl border border-slate-200 bg-slate-50 pl-11 pr-3 text-sm text-slate-700 outline-none transition focus:border-violet-400 focus:ring-4 focus:ring-violet-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-violet-900/40'
               />
             </div>
           </label>
 
           <label className='block text-sm font-medium text-slate-700 dark:text-slate-200'>
-            Password
+            {t.password}
             <div className='relative mt-2'>
               <Lock className='absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400' />
               <input
@@ -168,7 +172,8 @@ const SignInPage = () => {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder='Enter your password'
+                autoComplete='current-password'
+                placeholder={t.passwordPlaceholder}
                 className='h-12 w-full rounded-3xl border border-slate-200 bg-slate-50 pl-11 pr-11 text-sm text-slate-700 outline-none transition focus:border-violet-400 focus:ring-4 focus:ring-violet-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-violet-900/40'
               />
               <button
@@ -184,6 +189,7 @@ const SignInPage = () => {
                     input.setSelectionRange(cursorPosition, cursorPosition);
                   });
                 }}
+                aria-label={showPassword ? t.hidePassword : t.showPassword}
                 className='absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
               >
                 {showPassword ? <EyeOff className='h-5 w-5' /> : <Eye className='h-5 w-5' />}
@@ -199,16 +205,16 @@ const SignInPage = () => {
               to='/forgot-password'
               className='shrink-0 text-xs font-medium text-violet-600 hover:underline dark:text-violet-400'
             >
-              Forgot password?
+              {t.forgotPassword}
             </Link>
           </div>
 
           <p className='text-center text-xs leading-6 text-slate-500 dark:text-slate-400'>
-            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'Chính sách quyền riêng tư' : 'Privacy Policy'}</Link>
-            {', '}
-            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'điều khoản sử dụng' : 'Terms of Use'}</Link>
-            {isVietnamese ? ' và ' : ' '}
-            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'chính sách cookie &amp; lưu trữ' : 'Cookie & Storage Policy'}</Link>
+            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.privacyPolicy}</Link>
+            {t.listSeparator}
+            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.termsOfUse}</Link>
+            {t.listJoiner}
+            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.cookieStoragePolicy}</Link>
           </p>
 
           <button
@@ -217,18 +223,18 @@ const SignInPage = () => {
             aria-disabled={!isFormValid || isSubmitting}
             className={`inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition-all ${!isFormValid || isSubmitting ? 'cursor-not-allowed opacity-40 grayscale' : 'cursor-pointer hover:-translate-y-0.5'}`}
           >
-            {isSubmitting ? 'Signing in...' : 'Sign In'}
+            {isSubmitting ? t.signingIn : t.signInSubmit}
             <ArrowRight className='h-4 w-4' />
           </button>
         </form>
 
         <div className='mt-6 text-center text-sm text-slate-500 dark:text-slate-400'>
-          Don't have an account?{' '}
+          {t.noAccountQuestion}{' '}
           <Link
             to='/signup'
             className='font-semibold text-violet-600 hover:underline dark:text-violet-400'
           >
-            Sign up
+            {t.signUp}
           </Link>
         </div>
       </div>

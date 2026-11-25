@@ -119,25 +119,12 @@ const FocusPage = () => {
     if (!session?._id || !session.endsAt) return;
     const key = `${session._id}:${session.endsAt}`;
     scheduledAlarmKey.current = key;
-    void scheduleFocusAlarm(
-      session,
-      t.sessionCompleted,
-      t[session.mode],
-      t.focusAlarmChannelName,
-      t.focusAlarmChannelDescription
-    )
-      .then((result) => {
-        if (result?.warning) toast.warning(t.focusAlarmMayBeDelayed);
-      })
-      .catch((error) => {
-        console.error('Could not schedule focus alarm:', error);
-        toast.error(t.focusAlarmSetupError);
-      });
+    scheduleFocusAlarm(session, t.sessionCompleted, t[session.mode]);
   }, [t]);
 
   const cancelAlarm = useCallback((sessionId) => {
     scheduledAlarmKey.current = null;
-    if (sessionId) void cancelFocusAlarm(sessionId).catch((error) => console.error('Could not cancel focus alarm:', error));
+    if (sessionId) cancelFocusAlarm(sessionId);
   }, []);
 
   useEffect(() => {

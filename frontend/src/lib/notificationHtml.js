@@ -49,7 +49,7 @@ export const sanitizeNotificationHtml = (value = '') => {
         const rawHref = (child.getAttribute('href') || '').trim();
         try {
           // Keep same-app paths relative so /about works on localhost, production
-          // domains, and Capacitor Android without hardcoding any host.
+          // domains, and Tauri desktop without hardcoding any host.
           if (rawHref.startsWith('/') && !rawHref.startsWith('//')) {
             clean.setAttribute('href', rawHref);
             clean.setAttribute('target', '_self');

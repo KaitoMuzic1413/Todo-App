@@ -17,6 +17,11 @@ const refreshTokenSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    familyId: {
+      type: String,
+      default: null,
+      index: true,
+    },
     rotatedAt: {
       type: Date,
       default: null,

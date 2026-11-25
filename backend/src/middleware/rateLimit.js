@@ -50,8 +50,8 @@ export const createRateLimiter = ({
 };
 
 const normalizedEmail = (req) => {
-  const email = req.body?.email;
-  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const value = req.body?.email ?? req.query?.email;
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
 };
 
 export const apiRateLimiter = createRateLimiter({
@@ -68,9 +68,15 @@ export const authRateLimiter = createRateLimiter({
 
 export const loginRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  limit: process.env.NODE_ENV === 'production' ? 5 : 10,
   message: 'Too many sign-in attempts. Please try again later.',
   keyGenerator: (req) => `${req.ip || 'unknown'}:${normalizedEmail(req)}`,
+});
+
+export const logoutRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  message: 'Too many sign-out attempts. Please try again later.',
 });
 
 export const passwordResetRateLimiter = createRateLimiter({
@@ -84,5 +90,12 @@ export const emailVerificationRateLimiter = createRateLimiter({
   windowMs: 60 * 60 * 1000,
   limit: 8,
   message: 'Too many verification requests. Please try again later.',
+  keyGenerator: (req) => `${req.ip || 'unknown'}:${normalizedEmail(req)}`,
+});
+
+export const verifyEmailRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  message: 'Too many email verification attempts. Please try again later.',
   keyGenerator: (req) => `${req.ip || 'unknown'}:${normalizedEmail(req)}`,
 });

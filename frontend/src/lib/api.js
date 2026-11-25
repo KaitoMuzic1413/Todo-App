@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { API_BASE_URL } from './apiConfig.js';
+import { clearStoredSession, storeSession } from './authSession.js';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -7,7 +8,7 @@ const api = axios.create({
   withCredentials: true,
 });
 
-const AUTH_PATHS_WITHOUT_REFRESH = [
+const AUTH_PATHS_WITHOUT_REFRESH = new Set([
   '/auth/login',
   '/auth/register',
   '/auth/refresh',
@@ -18,26 +19,50 @@ const AUTH_PATHS_WITHOUT_REFRESH = [
   '/auth/verify-email',
   '/auth/resend-verification',
   '/auth/restore-account',
-];
+]);
 
-const clearStoredSession = (reason) => {
-  [
-    'todo-user',
-    'todo-user-email',
-    'token',
-    'accessToken',
-    'user',
-  ].forEach((key) => localStorage.removeItem(key));
-  sessionStorage.clear();
+const getFallbackOrigin = () => (typeof window === 'undefined' ? 'http://localhost' : window.location.origin);
 
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('todo-auth-changed', { detail: { reason } }));
-    window.dispatchEvent(new CustomEvent('todo-auth-expired', { detail: { reason } }));
-
-    if (!window.location.pathname.includes('/signin')) {
-      window.location.href = '/signin';
-    }
+const getApiBasePath = () => {
+  try {
+    return new URL(API_BASE_URL, getFallbackOrigin()).pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
   }
+};
+
+const API_BASE_PATH = getApiBasePath();
+
+const getRequestPathname = (url = '') => {
+  try {
+    const pathname = new URL(url, getFallbackOrigin()).pathname.replace(/\/+$/, '') || '/';
+    if (API_BASE_PATH && (pathname === API_BASE_PATH || pathname.startsWith(`${API_BASE_PATH}/`))) {
+      return pathname.slice(API_BASE_PATH.length) || '/';
+    }
+    return pathname;
+  } catch {
+    return String(url).split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+  }
+};
+
+const isAuthEndpoint = (url) => AUTH_PATHS_WITHOUT_REFRESH.has(getRequestPathname(url));
+
+const redirectToSignIn = () => {
+  if (typeof window === 'undefined' || window.location.pathname === '/signin') return;
+  window.location.href = '/signin';
+};
+
+const endSession = (reason) => {
+  clearStoredSession({ reason });
+  redirectToSignIn();
+};
+
+const applyRefreshedSession = (data) => {
+  if (!data?.token && !data?.user) return;
+  storeSession({
+    ...(data?.token ? { token: data.token } : {}),
+    ...(data?.user ? { user: data.user } : {}),
+  });
 };
 
 const isDefinitiveAuthFailure = (error) => error?.response?.status === 401;
@@ -48,16 +73,19 @@ const getTokenExpiryMs = (token) => {
     if (!payload) return 0;
     const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
     const decoded = JSON.parse(window.atob(normalized));
-    const expiry = Number(decoded?.exp) * 1000;
-    return Number.isFinite(expiry) ? expiry : 0;
+    if (decoded?.exp === undefined || decoded?.exp === null || decoded?.exp === '') return 0;
+    const expiry = Number(decoded.exp) * 1000;
+    return Number.isFinite(expiry) && expiry > 0 ? expiry : 0;
   } catch {
     return 0;
   }
 };
 
 const isTokenExpiringSoon = (token) => {
+  if (!token) return false;
   const expiry = getTokenExpiryMs(token);
-  return !expiry || expiry - Date.now() <= 60 * 1000;
+  if (!expiry) return false;
+  return expiry - Date.now() <= 60 * 1000;
 };
 
 let refreshRequest = null;
@@ -81,18 +109,14 @@ const refreshAccessToken = async () => {
 
 api.interceptors.request.use(async (config) => {
   const requestUrl = config.url || '';
-  const isAuthEndpoint = AUTH_PATHS_WITHOUT_REFRESH.some((path) => requestUrl.includes(path));
   let token = localStorage.getItem('token');
   const hasStoredUser = Boolean(localStorage.getItem('todo-user'));
 
-  if (!isAuthEndpoint && (token ? isTokenExpiringSoon(token) : hasStoredUser)) {
+  if (!isAuthEndpoint(requestUrl) && ((token && isTokenExpiringSoon(token)) || (!token && hasStoredUser))) {
     try {
       const { data } = await refreshAccessToken();
-      if (data?.token) {
-        token = data.token;
-        localStorage.setItem('token', token);
-      }
-      if (data?.user) localStorage.setItem('todo-user', JSON.stringify(data.user));
+      applyRefreshedSession(data);
+      if (data?.token) token = data.token;
     } catch {
       // Keep the existing token; the response interceptor handles rejected refreshes.
     }
@@ -108,36 +132,34 @@ api.interceptors.request.use(async (config) => {
 api.interceptors.response.use(
   (response) => {
     const refreshedToken = response.headers?.['x-auth-token'];
-    if (refreshedToken) localStorage.setItem('token', refreshedToken);
+    if (refreshedToken) storeSession({ token: refreshedToken });
     return response;
   },
   async (error) => {
     const status = error.response?.status;
     const requestUrl = error.config?.url || '';
-    const isAuthEndpoint = AUTH_PATHS_WITHOUT_REFRESH.some((path) => requestUrl.includes(path));
 
     if (error.response?.data?.code === 'ACCOUNT_DEACTIVATED') {
-      clearStoredSession('deactivated');
+      endSession('deactivated');
       return Promise.reject(error);
     }
 
-    if (status === 401 && !isAuthEndpoint) {
+    if (status === 401 && !isAuthEndpoint(requestUrl)) {
       const retried = Boolean(error.config?.__retriedAfterRefresh);
-      if (!retried && !requestUrl.includes('/auth/')) {
+      if (!retried) {
         try {
           const { data } = await refreshAccessToken();
-          if (data?.token) localStorage.setItem('token', data.token);
-          if (data?.user) localStorage.setItem('todo-user', JSON.stringify(data.user));
+          applyRefreshedSession(data);
           return api({ ...error.config, __retriedAfterRefresh: true });
         } catch (refreshError) {
           // Only end the session when the refresh token itself was rejected.
           // Transient network/timeout/server errors must not sign the user out.
-          if (isDefinitiveAuthFailure(refreshError)) clearStoredSession();
+          if (isDefinitiveAuthFailure(refreshError)) endSession('session-expired');
           return Promise.reject(error);
         }
       }
 
-      if (retried) clearStoredSession();
+      endSession('session-expired');
       return Promise.reject(error);
     }
 
