@@ -58,6 +58,8 @@ import {
   toggleCalendarCellMerge,
 } from '@/lib/calendarUtils';
 
+const getLocalTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 const CalendarPage = () => {
   const navigate = useNavigate();
   const { t, language, formatText } = useLanguage();
@@ -197,7 +199,7 @@ const CalendarPage = () => {
     excludedEventKey,
     calendarTaskList = tasks
   ) => {
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = getLocalTimeZone();
     const mergeUpdates = new Map();
     const latestNotes = (await fetchCalendarNotes(calendarDateKeys)).data || {};
     const affectedTasks = getTaskCalendarOccurrences(calendarTaskList)
@@ -618,15 +620,23 @@ const CalendarPage = () => {
   }, [tasks, selectionRect]);
 
   const selectionActionMutation = useMutation({
+    // Chạy tuần tự: tránh các thao tác ghi cùng lúc ghi đè lẫn nhau.
     mutationFn: async (actions) => {
-      return Promise.all(actions.map((run) => run()));
+      const results = [];
+      for (const run of actions) results.push(await run());
+      return results;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['tasks', currentUser?._id] });
       queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] });
       queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] });
     },
-    onError: () => toast.error(t.error),
+    onError: (error) => {
+      queryClient.invalidateQueries({ queryKey: ['tasks', currentUser?._id] });
+      queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] });
+      queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] });
+      toast.error(error?.response?.data?.message || t.error);
+    },
   });
 
   const deleteCalendarTaskMutation = useMutation({
@@ -1323,7 +1333,7 @@ const CalendarPage = () => {
     const hitElement = document.elementFromPoint(clientX, clientY);
     const hitDay = hitElement?.closest('[data-calendar-day-index]');
     const isAnchorDay = Number(hitDay?.dataset.calendarDayIndex) === anchor.dayIndex;
-    const hour = Math.max(0, Math.min(23, Math.floor((clientY - rect.top) / 56)));
+    const hour = Math.max(0, Math.min(23, Math.floor(((clientY - rect.top) / rect.height) * 24)));
     const dayKey = calendarDateKeys[anchor.dayIndex];
     const merges = calendarNotesQuery.data?.[dayKey]?.merges || [];
     const calendarMerge = merges.find(
@@ -1472,10 +1482,8 @@ const CalendarPage = () => {
       updateCellSelectionFromPoint(event.clientX, event.clientY);
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('pointermove', handleMouseMove);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('pointermove', handleMouseMove);
     };
   }, [
@@ -1526,7 +1534,7 @@ const CalendarPage = () => {
     const start = new Date(targetDay);
     start.setHours(move.startHour, 0, 0, 0);
     const due = new Date(start.getTime() + move.durationMinutes * 60000);
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = getLocalTimeZone();
     const sourceEventKey = getCalendarEventKey({
       _id: move.taskId,
       calendarOccurrenceId: move.calendarOccurrenceId || 'primary',
@@ -1596,7 +1604,7 @@ const CalendarPage = () => {
     const due = new Date(day);
     due.setHours(resize.endHour + 1, 0, 0, 0);
     const durationMinutes = Math.round((due.getTime() - start.getTime()) / 60000);
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = getLocalTimeZone();
     const dayKey = calendarDateKeys[resize.dayIndex];
     const eventKey = getCalendarEventKey({
       _id: resize.taskId,
@@ -1671,12 +1679,10 @@ const CalendarPage = () => {
       setResizingTask(null);
       setCellsSelecting(false);
     };
-    window.addEventListener('mouseup', handleResizeMouseUp);
     window.addEventListener('pointerup', handleResizeMouseUp);
     window.addEventListener('pointercancel', handleResizeCancel);
     window.addEventListener('keydown', handleResizeEscape);
     return () => {
-      window.removeEventListener('mouseup', handleResizeMouseUp);
       window.removeEventListener('pointerup', handleResizeMouseUp);
       window.removeEventListener('pointercancel', handleResizeCancel);
       window.removeEventListener('keydown', handleResizeEscape);
@@ -1702,11 +1708,9 @@ const CalendarPage = () => {
       setCellsSelecting(false);
     };
 
-    window.addEventListener('mouseup', handleMoveMouseUp);
     window.addEventListener('pointerup', handleMoveMouseUp);
     window.addEventListener('pointercancel', handleMoveCancel);
     return () => {
-      window.removeEventListener('mouseup', handleMoveMouseUp);
       window.removeEventListener('pointerup', handleMoveMouseUp);
       window.removeEventListener('pointercancel', handleMoveCancel);
     };
@@ -2026,9 +2030,11 @@ const CalendarPage = () => {
     ));
 
     selectionActionMutation.mutate(actions, {
-      onSuccess: () => toast.success(formatText('selectionCut', { count: clipboard.items.length })),
+      onSuccess: () => {
+        setCalendarClipboard(clipboard);
+        toast.success(formatText('selectionCut', { count: clipboard.items.length }));
+      },
     });
-    setCalendarClipboard(clipboard);
     closeCellMenu();
   };
 
@@ -2039,7 +2045,7 @@ const CalendarPage = () => {
       closeCellMenu();
       return;
     }
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = getLocalTimeZone();
     const baseMs = selectionRect.startMs;
     const isCut = calendarClipboard.mode === 'cut';
     const targetMerge = selectionDayMerges.find(
@@ -2198,7 +2204,7 @@ const CalendarPage = () => {
     }];
 
     selectionActionMutation.mutate(actions, {
-      onSuccess: async ([placedCount]) => {
+      onSuccess: ([placedCount]) => {
         if (isCut) setCalendarClipboard(null);
         if (placedCount) {
           toast.success(formatText('selectionPasted', { count: placedCount }));
@@ -2338,20 +2344,22 @@ const CalendarPage = () => {
     const sameTaskOccurrences = selectionTasks.length > 1
       && selectionTasks.every((task) => task._id === selectionTasks[0]._id);
     if (sameTaskOccurrences) {
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const actions = [() => updateTask(selectionTasks[0]._id, currentUser._id, {
-        mergeCalendarOccurrenceIds: selectionTasks.map(
-          (task) => task.calendarOccurrenceId || 'primary'
-        ),
-        startAt: new Date(selectionRect.startMs).toISOString(),
-        dueAt: new Date(selectionRect.endMs).toISOString(),
-        estimatedMinutes: Math.min(
-          1440,
-          Math.max(1, Math.round((selectionRect.endMs - selectionRect.startMs) / 60000))
-        ),
-        timeZone,
-      })];
-      mergeCellsMutation.mutate({ key, merges });
+      const timeZone = getLocalTimeZone();
+      const actions = [
+        () => updateTask(selectionTasks[0]._id, currentUser._id, {
+          mergeCalendarOccurrenceIds: selectionTasks.map(
+            (task) => task.calendarOccurrenceId || 'primary'
+          ),
+          startAt: new Date(selectionRect.startMs).toISOString(),
+          dueAt: new Date(selectionRect.endMs).toISOString(),
+          estimatedMinutes: Math.min(
+            1440,
+            Math.max(1, Math.round((selectionRect.endMs - selectionRect.startMs) / 60000))
+          ),
+          timeZone,
+        }),
+        () => saveCalendarNote(key, undefined, merges),
+      ];
       selectionActionMutation.mutate(actions, {
         onSuccess: () => toast.success(
           formatText('selectionMerged', { count: selectionTasks.length })
@@ -2364,7 +2372,7 @@ const CalendarPage = () => {
     if (canExpandSingleTaskSelection) {
       const task = singleSelectedTask;
       const occurrenceId = task.calendarOccurrenceId || 'primary';
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const timeZone = getLocalTimeZone();
       const expandedRange = getCalendarTaskMergeRange(
         task,
         calendarDays[selectionRect.startDay],
@@ -2388,9 +2396,11 @@ const CalendarPage = () => {
         ),
         { startHour: expandedRange.startHour, endHour: expandedRange.endHour },
       ].sort((left, right) => left.startHour - right.startHour);
-      mergeCellsMutation.mutate({ key, merges: nextMerges });
       selectionActionMutation.mutate(
-        [() => updateTask(task._id, currentUser._id, updates)],
+        [
+          () => updateTask(task._id, currentUser._id, updates),
+          () => saveCalendarNote(key, undefined, nextMerges),
+        ],
         {
           onSuccess: () => toast.success(
             formatText('selectionMerged', { count: 1 })
@@ -2401,19 +2411,21 @@ const CalendarPage = () => {
       return;
     }
 
-    mergeCellsMutation.mutate(
-      { key, merges },
-      {
-        onSuccess: () => {
-          if (!selectionTasks.length) {
-            toast.success(t.mergeCellsDone || 'Đã gộp các ô đã chọn.');
-          }
-        },
-      }
-    );
+    if (!taskMerge) {
+      mergeCellsMutation.mutate(
+        { key, merges },
+        {
+          onSuccess: () => {
+            if (!selectionTasks.length) {
+              toast.success(t.mergeCellsDone || 'Đã gộp các ô đã chọn.');
+            }
+          },
+        }
+      );
+    }
 
     if (taskMerge) {
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const timeZone = getLocalTimeZone();
       const actions = [
         () => updateTask(taskMerge.survivor._id, currentUser._id, {
           title: taskMerge.title.slice(0, TASK_TITLE_MAX_LENGTH),
@@ -2428,6 +2440,7 @@ const CalendarPage = () => {
           dueAt: null,
           mergedTasks: null,
         })),
+        () => saveCalendarNote(key, undefined, merges),
       ];
       selectionActionMutation.mutate(actions, {
         onSuccess: () => toast.success(
@@ -2556,12 +2569,11 @@ const CalendarPage = () => {
           : activeModal.task;
       })()
     : null;
-  const rawPreviewMergedEntries = Array.isArray(activeModal?.task?.virtualMembers)
+  const previewMergedEntries = Array.isArray(activeModal?.task?.virtualMembers)
     ? activeModal.task.virtualMembers
     : (Array.isArray(previewTask?.mergedOccurrences) && previewTask.mergedOccurrences.length
       ? previewTask.mergedOccurrences
       : (previewTask && Array.isArray(previewTask.mergedTasks) ? previewTask.mergedTasks : []));
-  const previewMergedEntries = rawPreviewMergedEntries;
   const selectedScheduleTask = taskScheduleForm.taskId === NEW_TASK_ID
     ? null
     : allTasks.find((task) => task._id === taskScheduleForm.taskId);
@@ -2590,8 +2602,7 @@ const CalendarPage = () => {
     }).format(new Date(selectionRect.endMs));
     const taskCount = formatText('tasksCount', { count: selectionTasks.length });
     return `${startLabel} – ${endLabel} • ${taskCount}`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionRect, selectionTasks.length, locale, language]);
+  }, [selectionRect, selectionTasks.length, locale, formatText]);
 
   // Modal Open Handlers
   const hydrateNoteForModal = useCallback((date) => {
@@ -2804,7 +2815,7 @@ const CalendarPage = () => {
       return;
     }
 
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = getLocalTimeZone();
     const estimatedMinutes =
       startAt && dueAt
         ? Math.min(1440, Math.max(1, Math.round((new Date(dueAt) - new Date(startAt)) / 60000)))
@@ -2832,9 +2843,9 @@ const CalendarPage = () => {
       scheduleMutation.mutate({
         create: {
           userId: currentUser._id,
-          title: isNewTask ? newTitle : selectedScheduleTask.title,
+          title: newTitle,
           contentType: 'task',
-          important: isNewTask ? false : selectedScheduleTask.important,
+          important: false,
           createdFromCalendar: true,
           startAt,
           dueAt,

@@ -155,7 +155,7 @@ export const markAllNotificationsRead = async (req, res) => {
   try {
     const readAt = new Date();
     const result = await NotificationRecipient.updateMany(
-      { userId: req.user.userId, isRead: false },
+      { userId: req.user.userId, isRead: false, deletedAt: null },
       { $set: { isRead: true, readAt } }
     );
     return res.status(200).json({ updated: result.modifiedCount });
