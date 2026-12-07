@@ -12,6 +12,7 @@ import {
   encryptRefreshToken,
   getRefreshTokenExpiry,
   hashRefreshToken,
+  verifyAccessToken,
 } from '../utils/authTokens.js';
 import {
   clearRefreshTokenCookie,
@@ -26,6 +27,14 @@ const REFRESH_TOKEN_GRACE_MS = 60 * 1000;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const EMAIL_VERIFICATION_COOLDOWN_MS = 60 * 1000;
 const PASSWORD_REGEX = /^(?=.*[a-zA-Z])(?=.*\d)[a-zA-Z0-9]{8,20}$/;
+
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+})[character]);
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const asTrimmedString = (value) => (typeof value === 'string' ? value.trim() : null);
@@ -486,6 +495,91 @@ export const resetPassword = async (req, res) => {
   }
 };
 
+export const changePassword = async (req, res) => {
+  try {
+    const body = req.body;
+    if (!isPlainObject(body)) {
+      return res.status(400).json({ message: 'A JSON request body is required.' });
+    }
+
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : null;
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : null;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: 'Current password and new password are required.' });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ message: 'New password must be different from the current password.' });
+    }
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      return res.status(400).json({
+        message: 'Password must be 8-20 characters long, contain letters and numbers, and no special characters.',
+      });
+    }
+
+    const user = await User.findById(req.user?.userId);
+    if (!user || !user.password) {
+      return res.status(401).json({ message: 'Account no longer exists.', code: 'ACCOUNT_NOT_FOUND' });
+    }
+
+    const isPasswordMatch = await bcrypt.compare(currentPassword, user.password);
+    if (!isPasswordMatch) {
+      logAuthEvent('warn', 'PASSWORD_CHANGE_REJECTED', {
+        reason: 'current_password_mismatch',
+        userId: String(user._id),
+      });
+      return res.status(401).json({
+        code: 'INVALID_CURRENT_PASSWORD',
+        message: 'Current password is incorrect.',
+      });
+    }
+
+    user.password = await bcrypt.hash(newPassword, 10);
+    user.sessionVersion = (user.sessionVersion || 0) + 1;
+    user.lastActiveAt = new Date();
+    user.inactiveDeletionNoticeSentAt = null;
+    await user.save();
+    await RefreshToken.deleteMany({ userId: user._id });
+
+    let emailSent = false;
+    try {
+      const userAgent = getRequestUserAgent(req);
+      await sendEmail({
+        to: user.email,
+        subject: 'Your Kaito Todo password was changed',
+        text: `The password for your Kaito Todo account was just changed.${userAgent ? ` Device: ${userAgent}.` : ''} If this was not you, reset your password immediately at ${env.frontendUrl}/forgot-password.`,
+        categories: ['security', 'password-changed'],
+        html: `
+          <div style="font-family: sans-serif; padding: 20px;">
+            <h2>Password changed</h2>
+            <p>The password for your Kaito Todo account was just changed.</p>
+            ${userAgent ? `<p style="color: #555;">Device: ${escapeHtml(userAgent)}</p>` : ''}
+            <p>If this was you, you can ignore this email. If you did not make this change, reset your password immediately and review your account activity.</p>
+            <p><a href="${env.frontendUrl}/forgot-password" style="display:inline-block;padding:12px 20px;border-radius:16px;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:600;">Secure my account</a></p>
+          </div>
+        `,
+      });
+      emailSent = true;
+    } catch (error) {
+      logAuthError('PASSWORD_CHANGE_EMAIL_FAILED', error);
+    }
+
+    logAuthEvent('info', 'PASSWORD_CHANGE_SUCCEEDED', {
+      userId: String(user._id),
+      emailHash: emailFingerprint(user.email),
+      emailSent,
+    });
+
+    return res.status(200).json({
+      message: 'Password changed successfully.',
+      emailSent,
+    });
+  } catch (error) {
+    logAuthError('PASSWORD_CHANGE_ERROR', error);
+    return res.status(500).json({ message: 'Server error while changing the password.' });
+  }
+};
+
 export const logout = async (req, res) => {
   try {
     const refreshToken = readCookie(req.headers?.cookie, REFRESH_TOKEN_COOKIE);
@@ -494,6 +588,20 @@ export const logout = async (req, res) => {
       if (record) {
         await RefreshToken.deleteMany({ userId: record.userId });
         await User.updateOne({ _id: record.userId }, { $inc: { sessionVersion: 1 } });
+      }
+    } else {
+      const authorization = req.headers?.authorization;
+      if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+        try {
+          const decoded = verifyAccessToken(authorization.slice(7));
+          if (decoded?.type === 'access' && decoded.userId) {
+            await RefreshToken.deleteMany({ userId: decoded.userId });
+            await User.updateOne({ _id: decoded.userId }, { $inc: { sessionVersion: 1 } });
+          }
+        } catch {
+          clearRefreshTokenCookie(res);
+          return res.status(200).json({ message: 'Signed out.' });
+        }
       }
     }
 
