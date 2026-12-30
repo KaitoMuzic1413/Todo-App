@@ -41,8 +41,8 @@ jobs:
       - run: npm run build
         working-directory: frontend
 
-  cloudflare-container:
-    name: Cloudflare container and Worker validation
+  cloudflare-worker:
+    name: Cloudflare Worker validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,4 +63,3 @@ jobs:
           npm audit --prefix frontend --json > /tmp/frontend-audit.json || true
           node -e "const a=require('/tmp/frontend-audit.json'); console.log(JSON.stringify({summary:a.metadata?.vulnerabilities, packages:Object.entries(a.vulnerabilities||{}).map(([name,v])=>({name,severity:v.severity,range:v.range,fixAvailable:v.fixAvailable,via:v.via.map(x=>typeof x==='string'?x:{title:x.title,url:x.url,range:x.range})}))},null,2))"
       - run: npx wrangler@4.136.0 deploy --dry-run
-      - run: docker build --file Dockerfile --tag todo-app-api-ci .

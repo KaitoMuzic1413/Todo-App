@@ -4,32 +4,8 @@
   "main": "worker/index.js",
   "compatibility_date": "2026-11-03",
   "vars": {
-    "FRONTEND_URL": "https://todo-app.kaitomuzicvn.workers.dev"
-  },
-  "containers": [
-    {
-      "class_name": "ApiContainer",
-      "scheduling_policy": "durable_object",
-      "images": {
-        "base": {
-          "dockerfile": "./Dockerfile"
-        }
-      }
-    }
-  ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "API_CONTAINER",
-        "class_name": "ApiContainer"
-      }
-    ]
-  },
-  "exports": {
-    "ApiContainer": {
-      "type": "durable-object",
-      "storage": "sqlite"
-    }
+    "FRONTEND_URL": "https://todo-app.kaitomuzicvn.workers.dev",
+    "API_ORIGIN": "https://todo-app-itr6.onrender.com"
   },
   "triggers": {
     "crons": ["* * * * *", "0 * * * *"]
