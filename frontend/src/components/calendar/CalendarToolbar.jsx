@@ -23,7 +23,8 @@ const CalendarToolbar = ({
   setSelectedDate,
   viewMode,
   setViewMode,
-  language,
+  calendarAgendaView,
+  calendarCreateAction,
   monthView,
   weekView,
   dayView,
@@ -107,10 +108,10 @@ const CalendarToolbar = ({
         role='tablist'
       >
         {[
-          ['month', monthView || 'Tháng'],
-          ['week', weekView || 'Tuần'],
-          ['day', dayView || 'Ngày'],
-          ['agenda', language === 'vi' ? 'Lịch' : 'Agenda'],
+          ['month', monthView],
+          ['week', weekView],
+          ['day', dayView],
+          ['agenda', calendarAgendaView],
         ].map(([key, label]) => (
           <button
             key={key}
@@ -149,7 +150,7 @@ const CalendarToolbar = ({
           className='flex items-center gap-1.5 rounded-3xl bg-gradient-to-r from-violet-600 to-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-violet-600/25 transition hover:from-violet-700 hover:to-indigo-700 active:scale-95'
         >
           <Plus className='h-4 w-4' />
-          <span>{language === 'vi' ? 'Ghi chú / Lên lịch' : 'Create'}</span>
+          <span>{calendarCreateAction}</span>
         </button>
       </div>
     </div>

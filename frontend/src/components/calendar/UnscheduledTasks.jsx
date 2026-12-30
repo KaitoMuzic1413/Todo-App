@@ -5,7 +5,6 @@ const UnscheduledTasks = ({
   unscheduledTasks,
   selectedDate,
   openTaskScheduleModal,
-  language,
   t,
 }) => (
   <section className='min-w-0 overflow-hidden rounded-3xl border border-slate-200/80 bg-white/85 p-5 shadow-sm backdrop-blur-md dark:border-slate-600 dark:bg-slate-800/80'>
@@ -17,7 +16,7 @@ const UnscheduledTasks = ({
         </h2>
       </div>
       <span className='hidden shrink-0 text-xs text-slate-400 sm:inline'>
-        {language === 'vi' ? 'Bấm để xếp vào lịch' : 'Click to schedule'}
+        {t.calendarClickToSchedule}
       </span>
     </div>
 
@@ -36,7 +35,7 @@ const UnscheduledTasks = ({
               type='button'
               className='w-full shrink-0 rounded-3xl bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 sm:w-auto dark:bg-violet-500/20 dark:text-violet-300'
             >
-              + {language === 'vi' ? 'Lên lịch' : 'Schedule'}
+              + {t.calendarScheduleAction}
             </button>
           </div>
         ))}

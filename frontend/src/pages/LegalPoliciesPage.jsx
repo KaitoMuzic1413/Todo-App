@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { Link, useParams } from 'react-router-dom';
 import { useLanguage } from '@/lib/i18n';
+import { hasActiveAuthenticatedSession } from '@/lib/authSession';
 import { ArrowLeft, ShieldCheck, FileText, Cookie } from 'lucide-react';
 
 export const policies = {
@@ -96,32 +97,42 @@ const englishPolicies = {
   }
 };
 
-export const getLocalizedPolicies = (language) => language === 'en' ? englishPolicies : policies;
+const languageSliderTransform = {
+  vi: 'translateX(0)',
+  en: 'translateX(100%)',
+};
+
+const localizedPolicies = { en: englishPolicies, vi: policies };
+
+export const getLocalizedPolicies = (language) => localizedPolicies[language] || policies;
 
 const LegalPoliciesPage = () => {
   const { policySlug } = useParams();
   const { language, setLanguage, t } = useLanguage();
   const policy = getLocalizedPolicies(language)[policySlug];
   const Icon = policy?.icon || FileText;
+  const isSignedIn = hasActiveAuthenticatedSession();
+  const backTo = isSignedIn ? '/home' : '/signin';
+  const backLabel = isSignedIn ? t.backToHome : t.backToSignIn;
 
   if (!policy) {
     return (
-      <main className='min-h-screen bg-slate-50 px-4 py-12 text-slate-900 dark:bg-slate-950 dark:text-white'>
+      <div className='min-h-screen bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#f8fafc,#eef2ff)] px-4 pb-12 pt-20 text-slate-900 dark:bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#0f172a,#111827)] dark:text-white sm:px-6'>
         <div className='mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900'>
-          <h1 className='text-2xl font-bold'>{language === 'vi' ? 'Không tìm thấy chính sách' : 'Policy not found'}</h1>
-          <Link to='/signin' className='mt-4 inline-flex text-violet-600 underline dark:text-violet-400'>{t.backToSignIn}</Link>
+          <h1 className='text-2xl font-bold'>{t.policyNotFound}</h1>
+          <Link to={backTo} className='mt-4 inline-flex text-violet-600 underline dark:text-violet-400'>{backLabel}</Link>
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className='min-h-screen bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#f8fafc,#eef2ff)] px-4 py-8 text-slate-900 dark:bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#0f172a,#111827)] dark:text-slate-100 sm:px-6 sm:py-12'>
+    <div className='min-h-screen bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#f8fafc,#eef2ff)] px-4 pb-8 pt-20 text-slate-900 dark:bg-[radial-gradient(circle_at_top,_rgba(139,92,246,0.12),transparent_36%),linear-gradient(135deg,#0f172a,#111827)] dark:text-slate-100 sm:px-6 sm:pb-12'>
       <article className='mx-auto max-w-4xl rounded-3xl border border-slate-200/80 bg-white/95 p-6 shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/95 sm:p-10'>
         <div className='flex flex-wrap items-center justify-between gap-3'>
-          <Link to='/signin' className='inline-flex items-center gap-2 text-sm font-semibold text-violet-600 hover:underline dark:text-violet-400'><ArrowLeft className='h-4 w-4' /> {t.backToSignIn}</Link>
+          <Link to={backTo} className='inline-flex items-center gap-2 text-sm font-semibold text-violet-600 hover:underline dark:text-violet-400'><ArrowLeft className='h-4 w-4' /> {backLabel}</Link>
           <div className='relative grid grid-cols-2 rounded-3xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950' role='group' aria-label={t.language}>
-            <span aria-hidden='true' className='absolute bottom-0.5 top-0.5 w-[calc(50%-2px)] rounded-3xl bg-violet-100 shadow-sm transition-transform duration-300 ease-out dark:bg-violet-500/20' style={{ transform: language === 'en' ? 'translateX(100%)' : 'translateX(0)' }} />
+            <span aria-hidden='true' className='absolute bottom-0.5 top-0.5 w-[calc(50%-2px)] rounded-3xl bg-violet-100 shadow-sm transition-transform duration-300 ease-out dark:bg-violet-500/20' style={{ transform: languageSliderTransform[language] || languageSliderTransform.vi }} />
             {['vi', 'en'].map((code) => <button key={code} type='button' onClick={() => setLanguage(code)} aria-pressed={language === code} className='relative z-10 rounded-3xl px-3 py-1.5 text-xs font-bold uppercase text-violet-700 dark:text-violet-100'>{code}</button>)}
           </div>
         </div>
@@ -144,15 +155,35 @@ const LegalPoliciesPage = () => {
         </div>
         <div className='mt-10 border-t border-slate-200 pt-6 dark:border-slate-800'>
           <h2 className='text-sm font-semibold'>{t.otherPolicies}</h2>
-          <div className='mt-3 flex flex-wrap gap-3 text-sm'>
-            <Link to='/policies/privacy' className='text-violet-600 underline dark:text-violet-400'>{t.privacyPolicy}</Link>
-            <Link to='/policies/terms' className='text-violet-600 underline dark:text-violet-400'>{t.termsOfUse}</Link>
-            <Link to='/policies/cookies' className='text-violet-600 underline dark:text-violet-400'>{t.cookiePolicy}</Link>
+          <div className='mt-3 grid gap-3 sm:grid-cols-3' data-policy-boxes='true'>
+            {[
+              { slug: 'privacy', label: t.privacyPolicy },
+              { slug: 'terms', label: t.termsOfUse },
+              { slug: 'cookies', label: t.cookiePolicy },
+            ].map(({ slug, label }) => {
+              const isCurrent = policySlug === slug;
+              return (
+                <Link
+                  key={slug}
+                  to={`/policies/${slug}`}
+                  aria-current={isCurrent ? 'page' : undefined}
+                  draggable={false}
+                  onDragStart={(event) => event.preventDefault()}
+                  className={`select-none rounded-3xl border p-4 text-sm font-semibold transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 [-webkit-touch-callout:none] [-webkit-user-drag:none] dark:hover:bg-violet-500/10 ${
+                    isCurrent
+                      ? 'border-violet-300 bg-violet-50 text-violet-700 shadow-sm dark:border-violet-500/50 dark:bg-violet-500/15 dark:text-violet-200'
+                      : 'border-slate-200 text-violet-700 dark:border-slate-700 dark:text-violet-300'
+                  }`}
+                >
+                  {label}
+                </Link>
+              );
+            })}
           </div>
           <p className='mt-6 break-words [overflow-wrap:anywhere] text-xs leading-6 text-slate-500 dark:text-slate-400'>{t.policyDisclaimer}</p>
         </div>
       </article>
-    </main>
+    </div>
   );
 };
 

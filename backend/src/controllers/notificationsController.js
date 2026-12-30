@@ -314,6 +314,11 @@ export const createNotification = async (req, res) => {
         }).catch((pushError) => {
           console.error('Push notification fan-out failed:', pushError);
         });
+
+        publishNotificationEvent(users.map(({ _id: userId }) => userId), {
+          type: 'notification-created',
+          notificationId: String(notification._id),
+        });
       } catch (deliveryError) {
         await NotificationRecipient.deleteMany({ notificationId: notification._id });
         await Notification.deleteOne({ _id: notification._id });

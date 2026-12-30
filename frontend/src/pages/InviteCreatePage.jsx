@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Copy, KeyRound, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import DateTimePicker from '@/components/ui/date-time-picker';
@@ -37,7 +36,7 @@ const InviteCreatePage = () => {
       const { data } = await fetchPremiumInvites();
       setInvites(data.invites || []);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not load invite codes.');
+      toast.error(error.response?.data?.message || t.inviteCodesLoadError);
     } finally {
       setLoading(false);
     }
@@ -47,11 +46,10 @@ const InviteCreatePage = () => {
     if (!currentUser?.isAdmin) return undefined;
     const timer = window.setTimeout(() => void loadInvites(), 0);
     return () => window.clearTimeout(timer);
-  }, [currentUser?.isAdmin]);
+  }, [currentUser?.isAdmin, t]);
 
   if (!currentUser?.isAdmin) {
     return (
-      <LayoutShell>
         <div className='space-y-6'>
           <Header />
           <div className='rounded-3xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-500/10 dark:text-rose-200'>
@@ -59,7 +57,6 @@ const InviteCreatePage = () => {
           </div>
           <Footer />
         </div>
-      </LayoutShell>
     );
   }
 
@@ -76,9 +73,9 @@ const InviteCreatePage = () => {
       const { data } = await createPremiumInvite(payload);
       setInvites((items) => [data.invite, ...items]);
       setForm({ planDays: 30, maxUses: 1, expiresAt: '', code: '' });
-      toast.success('Invite code created.');
+      toast.success(t.inviteCodeCreated);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not create an invite code.');
+      toast.error(error.response?.data?.message || t.inviteCodeCreateError);
     } finally {
       setCreating(false);
     }
@@ -87,9 +84,9 @@ const InviteCreatePage = () => {
   const handleCopy = async (code) => {
     try {
       await navigator.clipboard.writeText(code);
-      toast.success('Invite code copied.');
+      toast.success(t.inviteCodeCopied);
     } catch {
-      toast.error('Could not copy the invite code.');
+      toast.error(t.inviteCodeCopyError);
     }
   };
 
@@ -98,14 +95,13 @@ const InviteCreatePage = () => {
     try {
       await deletePremiumInvite(id);
       setInvites((items) => items.filter((item) => item._id !== id));
-      toast.success('Invite code deleted.');
+      toast.success(t.inviteCodeDeleted);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not delete the invite code.');
+      toast.error(error.response?.data?.message || t.inviteCodeDeleteError);
     }
   };
 
   return (
-    <LayoutShell>
       <div className='space-y-6'>
         <Header />
 
@@ -214,7 +210,6 @@ const InviteCreatePage = () => {
 
         <Footer />
       </div>
-    </LayoutShell>
   );
 };
 

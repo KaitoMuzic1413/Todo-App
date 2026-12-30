@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { CalendarRange } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import TimetableToolbar from '@/components/timetable/TimetableToolbar';
 import TimetableGrid from '@/components/timetable/TimetableGrid';
@@ -230,7 +229,7 @@ const TimetablePage = () => {
   if (!currentUser?._id) return null;
 
   return (
-    <LayoutShell>
+    <>
       <div className='space-y-5 pb-12'>
         <Header />
 
@@ -322,7 +321,7 @@ const TimetablePage = () => {
         errorMessage={modalError}
         onSubmit={handleCopyDay}
       />
-    </LayoutShell>
+    </>
   );
 };
 

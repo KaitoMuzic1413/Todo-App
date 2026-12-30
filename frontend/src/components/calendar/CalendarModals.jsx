@@ -16,7 +16,6 @@ const CalendarModals = ({
   previewMergedEntries,
   allTasks,
   locale,
-  language,
   t,
   formatText,
   noteInput,
@@ -70,14 +69,10 @@ const CalendarModals = ({
               </h3>
               <p className='text-xs text-slate-400'>
                 {activeModal.mode === 'preview'
-                  ? t.taskPreview || (language === 'vi' ? 'Xem trước công việc' : 'Task preview')
+                  ? t.taskPreview
                   : activeModal.mode === 'note'
-                  ? language === 'vi'
-                    ? 'Ghi chú cho ngày này'
-                    : 'Day Note'
-                  : language === 'vi'
-                  ? 'Lên lịch công việc vào khung giờ'
-                  : 'Schedule task time block'}
+                  ? t.calendarDayNoteModalDescription
+                  : t.calendarScheduleTaskModalDescription}
               </p>
             </div>
 
@@ -93,7 +88,7 @@ const CalendarModals = ({
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    📝 {language === 'vi' ? 'Ghi chú' : 'Note'}
+                    📝 {t.calendarNoteTab}
                   </button>
                   <button
                     type='button'
@@ -104,7 +99,7 @@ const CalendarModals = ({
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    ⏱️ {language === 'vi' ? 'Lịch hẹn' : 'Task'}
+                    ⏱️ {t.calendarTaskTab}
                   </button>
                 </div>
               ) : null}
@@ -133,7 +128,7 @@ const CalendarModals = ({
                   >
                     {previewTask.status === 'complete'
                       ? t.completed || 'Completed'
-                      : t.taskInProgress || (language === 'vi' ? 'Đang thực hiện' : 'In progress')}
+                      : t.taskInProgress}
                   </span>
                   {previewTask.important ? (
                     <span className='rounded-3xl bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'>
@@ -157,7 +152,7 @@ const CalendarModals = ({
                 {previewMergedEntries.length >= 2 ? (
                   <div className='scrollable-content flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1'>
                     <p className='text-xs font-bold text-slate-600 dark:text-slate-300'>
-                      {t.mergedTasksTitle || (language === 'vi' ? 'Các công việc đã gộp' : 'Merged tasks')} ({previewMergedEntries.length})
+                      {t.mergedTasksTitle} ({previewMergedEntries.length})
                     </p>
                     {previewMergedEntries.map((entry, index) => {
                       const liveEntry = allTasks.find((task) => task._id === entry.taskId);
@@ -189,7 +184,7 @@ const CalendarModals = ({
                             <span className='truncate'>
                               {entry.startAt
                                 ? `${formatTimeOnly(entry.startAt, locale)}${entry.dueAt ? ` – ${formatTimeOnly(entry.dueAt, locale)}` : ''}`
-                                : t.taskUnscheduled || (language === 'vi' ? 'Chưa lên lịch' : 'Unscheduled')}
+                                : t.taskUnscheduled}
                             </span>
                           </p>
                           {liveEntry?.content ? (
@@ -204,14 +199,14 @@ const CalendarModals = ({
                 ) : (
                   <div className='flex min-h-0 flex-1 flex-col gap-1.5'>
                     <p className='text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500'>
-                      {t.taskNote || (language === 'vi' ? 'Ghi chú' : 'Note')}
+                      {t.taskNote}
                     </p>
                     <div className='scrollable-content min-h-0 flex-1 whitespace-pre-wrap break-words rounded-3xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-700 shadow-inner dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'>
                       {previewTask.content ? (
                         previewTask.content
                       ) : (
                         <span className='italic text-slate-400 dark:text-slate-500'>
-                          {t.noTaskContent || (language === 'vi' ? 'Không có ghi chú.' : 'No note.')}
+                          {t.noTaskContent}
                         </span>
                       )}
                     </div>
@@ -281,7 +276,7 @@ const CalendarModals = ({
                       className='flex items-center gap-1.5 rounded-3xl bg-gradient-to-r from-violet-600 to-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-md shadow-violet-600/30 transition hover:from-violet-700 hover:to-indigo-700 active:scale-95'
                     >
                       <CalendarClock className='h-3.5 w-3.5' />
-                      {t.editSchedule || (language === 'vi' ? 'Chỉnh sửa lịch' : 'Edit schedule')}
+                      {t.editSchedule}
                     </button>
                   </div>
                 </div>
@@ -301,10 +296,7 @@ const CalendarModals = ({
                     disabled={!notesReady || noteMutation.isPending}
                     onChange={(e) => setNoteInput(e.target.value)}
                     placeholder={
-                      t.dayNotePlaceholder ||
-                      (language === 'vi'
-                        ? 'Viết ghi chú quan trọng, nhắc nhở hoặc nhật ký công việc cho ngày này...'
-                        : 'Add a private note or log for this day…')
+                      t.dayNotePlaceholder
                     }
                     className='h-full min-h-32 w-full resize-none rounded-3xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-800 shadow-inner outline-none transition placeholder:text-slate-400 focus:border-violet-400 focus:ring-4 focus:ring-violet-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:focus:ring-violet-900/30'
                   />
@@ -322,7 +314,7 @@ const CalendarModals = ({
                       className='flex items-center gap-1 rounded-3xl px-3 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-50 dark:hover:bg-rose-900/30'
                     >
                       <Trash2 className='h-4 w-4' />
-                      <span>{language === 'vi' ? 'Xóa ghi chú' : 'Delete note'}</span>
+                      <span>{t.calendarDeleteNote}</span>
                     </button>
                   ) : <div />}
 
@@ -341,9 +333,7 @@ const CalendarModals = ({
                     >
                       {noteMutation.isPending
                         ? t.loading
-                        : language === 'vi'
-                        ? 'Lưu ghi chú'
-                        : 'Save note'}
+                        : t.calendarSaveNote}
                     </button>
                   </div>
                 </div>

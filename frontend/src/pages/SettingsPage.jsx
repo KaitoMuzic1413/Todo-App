@@ -3,7 +3,6 @@ import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { Settings2, Palette, Check, Globe, Moon, Sun, ShieldCheck, ShieldAlert, Pencil, X, Camera, LogOut } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import { Link } from 'react-router-dom';
 import { deactivateAccount, fetchCurrentUser, logoutUser, updateUserAvatar, updateUserProfile } from '@/lib/api';
 import { clearStoredSession, readStoredUser, storeSession } from '@/lib/authSession';
@@ -102,11 +101,11 @@ const SettingsPage = () => {
 
     const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
     if (!allowedTypes.includes(file.type)) {
-      toast.error(language === 'vi' ? 'Chỉ hỗ trợ ảnh JPG, PNG, WebP hoặc GIF.' : 'Only JPG, PNG, WebP, or GIF images are supported.');
+      toast.error(t.avatarUnsupportedFormat);
       return;
     }
     if (file.size > 1024 * 1024) {
-      toast.error(language === 'vi' ? 'Ảnh đại diện phải nhỏ hơn 1 MB.' : 'Profile pictures must be smaller than 1 MB.');
+      toast.error(t.avatarTooLarge);
       return;
     }
 
@@ -122,9 +121,9 @@ const SettingsPage = () => {
       const updatedUser = { ...readStoredUser(), ...response.data.user };
       storeSession({ user: updatedUser });
       setCurrentUser(updatedUser);
-      toast.success(language === 'vi' ? 'Đã cập nhật ảnh đại diện.' : 'Profile picture updated.');
+      toast.success(t.avatarUpdated);
     } catch (error) {
-      toast.error(error.response?.data?.message || (language === 'vi' ? 'Không thể cập nhật ảnh đại diện.' : 'Could not update profile picture.'));
+      toast.error(error.response?.data?.message || t.avatarUpdateFailed);
     } finally {
       setIsUploadingAvatar(false);
     }
@@ -185,7 +184,6 @@ const SettingsPage = () => {
   };
 
   return (
-    <LayoutShell>
       <div className='space-y-6'>
         <header className='profile-theme-gradient overflow-hidden rounded-3xl p-5 text-white shadow-[0_24px_56px_rgba(15,23,42,0.24)] sm:rounded-3xl sm:p-7'>
           <div className='flex items-start gap-3 sm:gap-4'>
@@ -197,14 +195,14 @@ const SettingsPage = () => {
                   accept='image/jpeg,image/png,image/webp,image/gif'
                   className='sr-only'
                   onChange={handleAvatarChange}
-                  aria-label={language === 'vi' ? 'Thay đổi ảnh đại diện' : 'Change profile picture'}
+                  aria-label={t.changeAvatar}
                 />
                 <button
                   type='button'
                   onClick={() => avatarInputRef.current?.click()}
                   disabled={isUploadingAvatar}
-                  title={language === 'vi' ? 'Thay đổi ảnh đại diện' : 'Change profile picture'}
-                  aria-label={language === 'vi' ? 'Thay đổi ảnh đại diện' : 'Change profile picture'}
+                  title={t.changeAvatar}
+                  aria-label={t.changeAvatar}
                   className='relative h-full w-full cursor-pointer overflow-hidden rounded-3xl bg-gradient-to-br from-violet-200 to-violet-500 text-base font-bold text-white ring-4 ring-white/20 transition disabled:cursor-wait sm:text-lg'
                 >
                   {currentUser?.avatarUrl ? (
@@ -459,14 +457,13 @@ const SettingsPage = () => {
             <h2 className='text-lg font-semibold text-slate-900 dark:text-white'>{t.legalPolicies}</h2>
             <p className='mt-2 text-sm text-slate-600 dark:text-slate-300'>{t.legalPoliciesDescription}</p>
             <div className='mt-4 grid gap-3 sm:grid-cols-3'>
-              <Link to='/policies/privacy' className='rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.privacyPolicy}</Link>
-              <Link to='/policies/terms' className='rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.termsOfUse}</Link>
-              <Link to='/policies/cookies' className='rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.cookiePolicy}</Link>
+              <Link to='/policies/privacy' draggable={false} onDragStart={(event) => event.preventDefault()} className='select-none rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 [-webkit-touch-callout:none] [-webkit-user-drag:none] dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.privacyPolicy}</Link>
+              <Link to='/policies/terms' draggable={false} onDragStart={(event) => event.preventDefault()} className='select-none rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 [-webkit-touch-callout:none] [-webkit-user-drag:none] dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.termsOfUse}</Link>
+              <Link to='/policies/cookies' draggable={false} onDragStart={(event) => event.preventDefault()} className='select-none rounded-3xl border border-slate-200 p-4 text-sm font-semibold text-violet-700 transition hover:-translate-y-0.5 hover:border-violet-300 hover:bg-violet-50 [-webkit-touch-callout:none] [-webkit-user-drag:none] dark:border-slate-700 dark:text-violet-300 dark:hover:bg-violet-500/10'>{t.cookiePolicy}</Link>
             </div>
           </section>
         </div>
       </div>
-    </LayoutShell>
   );
 };
 

@@ -1,14 +1,22 @@
 import nodemailer from 'nodemailer';
 
+const readEnv = (name) => {
+  const raw = process.env[name];
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const unquoted = trimmed.replace(/^(['"])(.*)\1$/, '$2').trim();
+  return unquoted;
+};
+
 export const sendEmail = async ({ to, subject, html, text, categories = [] }) => {
-  const emailUser = process.env.EMAIL_USER;
-  const configuredProvider = String(process.env.EMAIL_PROVIDER || '').trim().toLowerCase();
-  const provider = configuredProvider || (process.env.SENDGRID_API_KEY ? 'sendgrid' : process.env.RESEND_API_KEY ? 'resend' : 'smtp');
-  const from = process.env.EMAIL_FROM || emailUser;
+  const emailUser = readEnv('EMAIL_USER');
+  const configuredProvider = readEnv('EMAIL_PROVIDER').toLowerCase();
+  const provider = configuredProvider || (readEnv('SENDGRID_API_KEY') ? 'sendgrid' : readEnv('RESEND_API_KEY') ? 'resend' : 'smtp');
+  const from = readEnv('EMAIL_FROM') || emailUser;
   const plainText = text || html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
   if (provider === 'sendgrid' || provider === 'resend') {
-    const apiKey = provider === 'sendgrid' ? process.env.SENDGRID_API_KEY : process.env.RESEND_API_KEY;
+    const apiKey = provider === 'sendgrid' ? readEnv('SENDGRID_API_KEY') : readEnv('RESEND_API_KEY');
     if (!apiKey) throw new Error(`${provider} is selected but its API key is missing.`);
     if (!from) throw new Error('EMAIL_FROM is required for API email delivery.');
 

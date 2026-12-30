@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, LoaderCircle, Send, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import SelectMenu from '@/components/ui/select-menu';
 import { deleteAdminNotification, fetchAdminNotifications, sendAdminNotification } from '@/lib/api';
 import useScrollLock from '@/hooks/useScrollLock';
@@ -116,7 +115,7 @@ const AdminNotificationsPage = () => {
   };
 
   return (
-    <LayoutShell>
+    <>
       <div className='space-y-6'>
         <header className='rounded-3xl bg-gradient-to-br from-[#0e1939] via-[#172550] to-[#273d78] p-5 text-white shadow-[0_22px_55px_rgba(15,23,42,0.25)] sm:p-7'>
           <div className='flex items-center gap-4'>
@@ -294,7 +293,7 @@ const AdminNotificationsPage = () => {
           </section>
         </div>
       ) : null}
-    </LayoutShell>
+    </>
   );
 };
 

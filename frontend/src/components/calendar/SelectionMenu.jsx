@@ -18,7 +18,6 @@ const SelectionMenu = ({
   menuTop,
   selectionSummary,
   t,
-  language,
   isFullDaySelection,
   canUnmergeSelection,
   mergeActionDisabled,
@@ -58,12 +57,9 @@ const SelectionMenu = ({
     {
       key: 'move',
       icon: Move,
-      label: t.moveTask || (language === 'vi' ? 'Di chuyển task' : 'Move task'),
+      label: t.moveTask,
       disabled: !canMoveTask,
-      hint: t.moveTaskUnavailable
-        || (language === 'vi'
-          ? 'Chỉ có thể di chuyển khi vùng chọn chứa đúng 1 công việc bắt đầu trong ngày đã chọn.'
-          : 'Move is available when the selection contains exactly one task that starts on the selected day.'),
+      hint: t.moveTaskUnavailable,
       onClick: onStartMoveTask,
     },
     {

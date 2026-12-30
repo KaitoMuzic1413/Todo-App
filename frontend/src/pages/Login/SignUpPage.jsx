@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, UserPlus, Mail, Lock, Eye, EyeOff, CheckCircle2, UserRound } from 'lucide-react';
 import { registerWithEmail } from '@/lib/api';
 import { LEGAL_VERSION } from '@/lib/authSession';
@@ -22,6 +23,10 @@ const SignUpPage = () => {
   const [acceptedPolicies, setAcceptedPolicies] = useState(() => localStorage.getItem('todo-legal-accepted-version') === LEGAL_VERSION);
   const [showPolicyConsent, setShowPolicyConsent] = useState(false);
   const [pendingRegistration, setPendingRegistration] = useState(null);
+
+  const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  // Only show the Sign Up button once email is valid (like sign in) and password has >= 8 characters.
+  const canShowSubmitButton = isEmailValid && password.length >= 8;
 
   const performRegistration = async ({ email: trimmedEmail, password: registrationPassword, name: displayName }) => {
     try {
@@ -54,6 +59,7 @@ const SignUpPage = () => {
 
   const handleSubmit = (event) => {
     event.preventDefault();
+    if (!canShowSubmitButton || isSubmitting || successMessage) return;
     setError('');
     setSuccessMessage('');
 
@@ -176,7 +182,7 @@ const SignUpPage = () => {
             <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.cookieStoragePolicy}</Link>
           </p>
 
-          {error ? <p className='text-sm text-rose-500'>{error}</p> : null}
+          {error ? <p role='alert' className='text-sm text-rose-500'>{error}</p> : null}
 
           {successMessage ? (
             <div className='flex items-center gap-2 rounded-3xl bg-emerald-500/10 p-3 text-sm text-emerald-600 dark:text-emerald-400'>
@@ -185,18 +191,29 @@ const SignUpPage = () => {
             </div>
           ) : null}
 
-          <button
-            type='submit'
-            disabled={isSubmitting || Boolean(successMessage)}
-            className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition-transform hover:-translate-y-0.5 disabled:opacity-60 '
-          >
-            {isSubmitting
-              ? t.creatingAccount
-              : successMessage
-              ? t.redirecting
-              : t.signUpSubmit}
-            <ArrowRight className='h-4 w-4' />
-          </button>
+          <div className='min-h-11'>
+            <AnimatePresence initial={false}>
+              {canShowSubmitButton ? (
+                <motion.button
+                  key='signup-submit'
+                  type='submit'
+                  disabled={isSubmitting || Boolean(successMessage)}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' }}
+                  className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60'
+                >
+                  {isSubmitting
+                    ? t.creatingAccount
+                    : successMessage
+                    ? t.redirecting
+                    : t.signUpSubmit}
+                  <ArrowRight className='h-4 w-4' />
+                </motion.button>
+              ) : null}
+            </AnimatePresence>
+          </div>
         </form>
 
         <div className='mt-6 text-center text-sm text-slate-500 dark:text-slate-400'>

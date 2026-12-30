@@ -1,6 +1,7 @@
 export const AUTH_CHANGED_EVENT = 'todo-auth-changed';
 
 export const LEGAL_VERSION = '2026-10-26';
+export const LEGAL_ACCEPTANCE_VERSION = LEGAL_VERSION;
 
 const OFFLINE_STORAGE_PREFIX = 'kaito-offline-';
 
@@ -153,4 +154,24 @@ export const getStoredEmail = () => {
     return '';
   }
   return readStoredUser()?.email || '';
+};
+
+// Shared check for a usable signed-in session (token, cached user and accepted policies).
+export const hasActiveAuthenticatedSession = () => {
+  if (typeof window === 'undefined') return false;
+
+  let token;
+  let acceptedVersion;
+  try {
+    token = window.localStorage.getItem('token') || '';
+    acceptedVersion = window.localStorage.getItem('todo-legal-accepted-version') || '';
+  } catch {
+    return false;
+  }
+
+  return Boolean(
+    readStoredUser()?._id &&
+      token.trim() &&
+      acceptedVersion === LEGAL_ACCEPTANCE_VERSION
+  );
 };

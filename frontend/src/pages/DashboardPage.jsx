@@ -1,14 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, BarChart3, CheckCircle2, Clock3, ListTodo } from 'lucide-react';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import { fetchProductivityAnalytics } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n';
 import { buildDailyAnalyticsBuckets } from '@/lib/analyticsUtils';
 
 const DashboardPage = () => {
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
   const [range, setRange] = useState('7d');
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const query = useQuery({
@@ -20,8 +19,8 @@ const DashboardPage = () => {
   const data = query.data;
   const buckets = useMemo(() => data ? buildDailyAnalyticsBuckets(data, timeZone) : [], [data, timeZone]);
   const maxValue = Math.max(1, ...buckets.flatMap(({ created, completed }) => [created, completed]));
-  const numberFormat = new Intl.NumberFormat(language === 'vi' ? 'vi-VN' : 'en-US');
-  const dayLabel = (key) => new Intl.DateTimeFormat(language === 'vi' ? 'vi-VN' : 'en-US', {
+  const numberFormat = new Intl.NumberFormat(t.dateLocale);
+  const dayLabel = (key) => new Intl.DateTimeFormat(t.dateLocale, {
     month: 'numeric',
     day: 'numeric',
     timeZone: 'UTC',
@@ -30,7 +29,6 @@ const DashboardPage = () => {
   const hasData = Boolean(data?.summary?.total || buckets.some(({ created, completed }) => created || completed));
 
   return (
-    <LayoutShell>
       <div className='space-y-5'>
         <Header />
         <header className='flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between'>
@@ -133,7 +131,6 @@ const DashboardPage = () => {
           </>
         )}
       </div>
-    </LayoutShell>
   );
 };
 

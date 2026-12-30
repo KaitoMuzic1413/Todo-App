@@ -25,6 +25,7 @@ import {
   translateNotificationTexts,
 } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n';
+import { SIDEBAR_TRANSITION } from '@/lib/motionTransitions';
 import { openNotificationEventStream } from '@/lib/notificationEvents';
 import { sanitizeNotificationHtml } from '@/lib/notificationHtml';
 
@@ -166,7 +167,7 @@ const playGentleNotificationChime = () => {
   }
 };
 
-const formatNotificationTime = (dateValue, language) => {
+const formatNotificationTime = (dateValue, t) => {
   if (!dateValue) return '';
   const date = new Date(dateValue);
   const time = date.getTime();
@@ -178,21 +179,13 @@ const formatNotificationTime = (dateValue, language) => {
   const diffHour = Math.floor(diffMin / 60);
   const diffDay = Math.floor(diffHour / 24);
 
-  if (language === 'vi') {
-    if (diffSec < 45) return 'Vừa xong';
-    if (diffMin < 60) return `${diffMin} phút trước`;
-    if (diffHour < 24) return `${diffHour} giờ trước`;
-    if (diffDay === 1) return 'Hôm qua';
-    if (diffDay < 7) return `${diffDay} ngày trước`;
-  } else {
-    if (diffSec < 45) return 'Just now';
-    if (diffMin < 60) return `${diffMin}m ago`;
-    if (diffHour < 24) return `${diffHour}h ago`;
-    if (diffDay === 1) return 'Yesterday';
-    if (diffDay < 7) return `${diffDay}d ago`;
-  }
+  if (diffSec < 45) return t.timeJustNow;
+  if (diffMin < 60) return t.timeMinutesAgo.replace('{count}', diffMin);
+  if (diffHour < 24) return t.timeHoursAgo.replace('{count}', diffHour);
+  if (diffDay === 1) return t.timeYesterday;
+  if (diffDay < 7) return t.timeDaysAgoPlural.replace('{count}', diffDay);
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(t.dateLocale, {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
@@ -211,10 +204,10 @@ const NotificationTypeIcon = ({ type }) => {
   }
 };
 
-const getSwipeActions = (filter, language) => {
-  const deleteLabel = language === 'vi' ? 'Xóa' : 'Delete';
-  const permanentDeleteLabel = language === 'vi' ? 'Xóa vĩnh viễn' : 'Delete';
-  const restoreLabel = language === 'vi' ? 'Khôi phục' : 'Restore';
+const getSwipeActions = (filter, t) => {
+  const deleteLabel = t.notificationDelete;
+  const permanentDeleteLabel = t.notificationDeletePermanently;
+  const restoreLabel = t.notificationRestore;
 
   const deleteAction = { key: 'trash', label: deleteLabel, icon: Trash2, tone: 'danger' };
   const permanentDeleteAction = {
@@ -236,7 +229,7 @@ const getSwipeActions = (filter, language) => {
 const SwipeableNotificationCard = ({
   notification,
   filter,
-  language,
+  t,
   onAction,
   onClick,
   isActiveSwipe,
@@ -246,7 +239,7 @@ const SwipeableNotificationCard = ({
 }) => {
   const containerRef = useRef(null);
   const x = useMotionValue(0);
-  const { left, right } = getSwipeActions(filter, language);
+  const { left, right } = getSwipeActions(filter, t);
   const leftWidth = left ? SWIPE_ACTION_WIDTH : 0;
   const rightWidth = right ? SWIPE_ACTION_WIDTH : 0;
   const suppressClickRef = useRef(false);
@@ -367,26 +360,6 @@ const SwipeableNotificationCard = ({
   );
 };
 
-const NotificationCardSkeleton = () => (
-  <div className='space-y-3 p-1'>
-    {[1, 2, 3].map((key) => (
-      <div
-        key={key}
-        className='relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white/70 p-4 shadow-xs backdrop-blur-sm dark:border-white/[0.06] dark:bg-slate-900/60'
-      >
-        <div className='flex items-start gap-3.5'>
-          <div className='h-9 w-9 shrink-0 animate-pulse rounded-3xl bg-slate-200 dark:bg-slate-800' />
-          <div className='min-w-0 flex-1 space-y-2'>
-            <div className='h-4 w-3/4 animate-pulse rounded-3xl bg-slate-200 dark:bg-slate-800' />
-            <div className='h-3 w-full animate-pulse rounded-3xl bg-slate-100 dark:bg-slate-800/60' />
-            <div className='h-2.5 w-1/3 animate-pulse rounded-3xl bg-slate-100 dark:bg-slate-800/40' />
-          </div>
-        </div>
-      </div>
-    ))}
-  </div>
-);
-
 const NotificationContentPreview = memo(function NotificationContentPreview({ html }) {
   const sanitized = useMemo(() => sanitizeNotificationHtml(html || ''), [html]);
 
@@ -404,6 +377,8 @@ const NotificationContentPreview = memo(function NotificationContentPreview({ ht
   );
 });
 
+const FILTER_ORDER = ['all', 'unread', 'task', 'trash'];
+
 const NotificationCenter = ({
   userId,
   navigationOpen = false,
@@ -417,11 +392,35 @@ const NotificationCenter = ({
   const [filter, setFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [notifications, setNotifications] = useState([]);
+  const [collections, setCollections] = useState({ all: [], trash: [] });
   const [translatedNotifications, setTranslatedNotifications] = useState({});
+  const getPanelNotifications = useCallback(
+    (panelFilter) => {
+      const base =
+        panelFilter === 'trash'
+          ? collections.trash
+          : panelFilter === 'unread'
+          ? collections.all.filter((item) => !item.isRead)
+          : panelFilter === 'task'
+          ? collections.all.filter((item) => item.type === 'task')
+          : collections.all;
+      if (!searchQuery.trim()) return base;
+      const query = searchQuery.trim().toLowerCase();
+      return base.filter((item) => {
+        const title = (translatedNotifications[item.id]?.title || item.title || '').toLowerCase();
+        const content = (translatedNotifications[item.id]?.content || item.content || '').toLowerCase();
+        return title.includes(query) || content.includes(query);
+      });
+    },
+    [collections, searchQuery, translatedNotifications]
+  );
+  const notifications = useMemo(
+    () => getPanelNotifications(filter),
+    [getPanelNotifications, filter]
+  );
   const [translatedDetail, setTranslatedDetail] = useState(null);
 
-  const [initialLoading, setInitialLoading] = useState(false);
+  const [listLoading, setListLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [listError, setListError] = useState('');
 
@@ -430,6 +429,7 @@ const NotificationCenter = ({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
   const selectedIdRef = useRef(null);
+  const syncNotificationsRef = useRef(null);
 
   const [newArrivalIds, setNewArrivalIds] = useState(new Set());
   const [activeSwipeId, setActiveSwipeId] = useState(null);
@@ -438,11 +438,13 @@ const NotificationCenter = ({
 
   const notificationButtonRef = useRef(null);
   const drawerRef = useRef(null);
+  const listScrollRef = useRef(null);
   const detailRef = useRef(null);
-  const drawerSyncTimer = useRef(null);
   const swipeStart = useRef(null);
   const knownNotificationIdsRef = useRef(new Set());
   const hasInitializedKnownIds = useRef(false);
+  const hasLoadedRef = useRef(false);
+  const prevDrawerOpenRef = useRef(false);
 
   const drawerX = useMotionValue(
     typeof window === 'undefined' ? 360 : Math.min(360, window.innerWidth * 0.92)
@@ -453,20 +455,13 @@ const NotificationCenter = ({
     selectedIdRef.current = selectedId;
   }, [selectedId]);
 
-  useEffect(() => () => {
-    if (drawerSyncTimer.current) window.clearTimeout(drawerSyncTimer.current);
-  }, []);
-
   useEffect(() => {
     onDrawerOpenChange(drawerOpen);
   }, [drawerOpen, onDrawerOpenChange]);
 
   useEffect(() => {
     if (isDraggingDrawer) return undefined;
-    const controls = animate(drawerX, drawerOpen ? 0 : getDrawerWidth(), {
-      duration: 0.24,
-      ease: [0.2, 0.8, 0.2, 1],
-    });
+    const controls = animate(drawerX, drawerOpen ? 0 : getDrawerWidth(), SIDEBAR_TRANSITION);
     return () => controls.stop();
   }, [drawerOpen, isDraggingDrawer, drawerX]);
 
@@ -586,28 +581,42 @@ const NotificationCenter = ({
     if (!userId) return undefined;
 
     return openNotificationEventStream((event) => {
-      if (event?.type !== 'notification-deleted' || !event.notificationId) return;
-      const notificationId = String(event.notificationId);
+      if (!event?.type) return;
 
-      knownNotificationIdsRef.current.delete(notificationId);
-      setNewArrivalIds((current) => {
-        if (!current.has(notificationId)) return current;
-        const next = new Set(current);
-        next.delete(notificationId);
-        return next;
-      });
-      setNotifications((items) => items.filter((item) => item.id !== notificationId));
+      if (event.type === 'notification-deleted' && event.notificationId) {
+        const notificationId = String(event.notificationId);
 
-      if (selectedIdRef.current === notificationId) {
-        selectedIdRef.current = null;
-        setSelectedId(null);
-        setDetail(null);
-        setTranslatedDetail(null);
-        setDetailError('');
-        setDetailLoading(false);
+        knownNotificationIdsRef.current.delete(notificationId);
+        setNewArrivalIds((current) => {
+          if (!current.has(notificationId)) return current;
+          const next = new Set(current);
+          next.delete(notificationId);
+          return next;
+        });
+        setCollections((current) => ({
+          all: current.all.filter((item) => item.id !== notificationId),
+          trash: current.trash.filter((item) => item.id !== notificationId),
+        }));
+
+        if (selectedIdRef.current === notificationId) {
+          selectedIdRef.current = null;
+          setSelectedId(null);
+          setDetail(null);
+          setTranslatedDetail(null);
+          setDetailError('');
+          setDetailLoading(false);
+        }
+
+        void refreshCount();
+        return;
       }
 
-      void refreshCount();
+      if (event.type === 'notification-created') {
+        // New notification arrived while the app is open: refresh immediately
+        // (toast when drawer is closed, instant list update when it is open).
+        void refreshCount();
+        void syncNotificationsRef.current?.({ silent: true });
+      }
     });
   }, [userId, refreshCount]);
 
@@ -621,24 +630,22 @@ const NotificationCenter = ({
       setDetailError('');
       setDetailLoading(true);
 
-      // Optimistic mark as read in current list
-      setNotifications((items) =>
+      // Optimistic mark as read in cached lists
+      const markRead = (items, readAt) =>
         items.map((item) =>
-          item.id === notificationId
-            ? { ...item, isRead: true, readAt: new Date().toISOString() }
-            : item
-        )
-      );
+          item.id === notificationId ? { ...item, isRead: true, readAt } : item
+        );
+      setCollections((current) => ({
+        all: markRead(current.all, new Date().toISOString()),
+        trash: markRead(current.trash, new Date().toISOString()),
+      }));
 
       try {
         const readResponse = await markNotificationRead(notificationId);
-        setNotifications((items) =>
-          items.map((item) =>
-            item.id === notificationId
-              ? { ...item, isRead: true, readAt: readResponse.data.readAt }
-              : item
-          )
-        );
+        setCollections((current) => ({
+          all: markRead(current.all, readResponse.data.readAt),
+          trash: markRead(current.trash, readResponse.data.readAt),
+        }));
         const response = await fetchNotification(notificationId);
         setDetail(response.data.notification);
         void refreshCount();
@@ -713,13 +720,14 @@ const NotificationCenter = ({
                   onClick={async () => {
                     toast.dismiss(toastId);
                     await markNotificationRead(notification.id).catch(() => {});
-                    setNotifications((items) =>
-                      items.map((item) =>
+                    setCollections((current) => ({
+                      all: current.all.map((item) =>
                         item.id === notification.id
                           ? { ...item, isRead: true, readAt: new Date().toISOString() }
                           : item
-                      )
-                    );
+                      ),
+                      trash: current.trash,
+                    }));
                     void refreshCount();
                   }}
                   className='rounded-3xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -736,28 +744,39 @@ const NotificationCenter = ({
     [t, refreshCount, openNotification]
   );
 
-  // Silent & intelligent notification refresh (no whole-screen spinning loaders!)
+  const syncRequestRef = useRef(0);
+
+  // Sync both cached lists at once. Called when the drawer is newly opened and
+  // when a real-time notification-created event arrives (not on filter switches).
   const syncNotifications = useCallback(
-    async (targetFilter = filter, silent = false) => {
+    async ({ silent = false, showLoading = false } = {}) => {
       if (!userId) return;
-      if (!silent) {
-        // Only set initialLoading when there are no items currently rendered
-        setInitialLoading(notifications.length === 0);
-      } else {
+      const requestId = ++syncRequestRef.current;
+      if (showLoading) {
+        setListLoading(true);
+        setListError('');
+      } else if (silent) {
         setIsSyncing(true);
+      } else {
+        setListError('');
       }
-      setListError('');
 
       try {
-        const response = await fetchNotifications(targetFilter);
-        const incoming = response.data.notifications || [];
+        const [allResponse, trashResponse] = await Promise.all([
+          fetchNotifications('all'),
+          fetchNotifications('trash'),
+        ]);
+        if (requestId !== syncRequestRef.current) return;
+        const all = allResponse.data.notifications || [];
+        const trash = trashResponse.data.notifications || [];
 
         // Check for new arrivals compared to known IDs
         if (!hasInitializedKnownIds.current) {
-          incoming.forEach((n) => knownNotificationIdsRef.current.add(n.id));
+          all.forEach((n) => knownNotificationIdsRef.current.add(n.id));
+          trash.forEach((n) => knownNotificationIdsRef.current.add(n.id));
           hasInitializedKnownIds.current = true;
         } else {
-          const freshArrivals = incoming.filter(
+          const freshArrivals = all.filter(
             (n) => !knownNotificationIdsRef.current.has(n.id) && !n.isRead
           );
           if (freshArrivals.length > 0) {
@@ -783,45 +802,59 @@ const NotificationCenter = ({
           }
         }
 
-        setNotifications(incoming);
+        setCollections({ all, trash });
+        hasLoadedRef.current = true;
       } catch {
-        if (!silent || notifications.length === 0) {
+        if (requestId !== syncRequestRef.current) return;
+        if (!silent || !hasLoadedRef.current) {
           setListError(t.notificationsLoadError);
         }
       } finally {
-        setInitialLoading(false);
-        setIsSyncing(false);
+        if (requestId === syncRequestRef.current) {
+          setListLoading(false);
+          setIsSyncing(false);
+        }
       }
     },
-    [userId, filter, notifications.length, drawerOpen, triggerNotificationToast, t.notificationsLoadError]
+    [userId, drawerOpen, triggerNotificationToast, t.notificationsLoadError]
   );
 
-  // Initial fetch on mount & background polling (never spinning whole list!)
+  useEffect(() => {
+    syncNotificationsRef.current = syncNotifications;
+  }, [syncNotifications]);
+
+  // Sync once whenever the drawer transitions from closed to open (click, touch
+  // gesture, or external event). Filter switches never trigger a sync.
+  useEffect(() => {
+    if (drawerOpen && !prevDrawerOpenRef.current && userId) {
+      void syncNotifications({
+        showLoading: !hasLoadedRef.current,
+        silent: hasLoadedRef.current,
+      });
+    }
+    prevDrawerOpenRef.current = drawerOpen;
+  }, [drawerOpen, userId, syncNotifications]);
+
+  // Fetch unread count on mount. Notification list is synced only when the drawer
+  // is newly opened. New notifications arrive in real time via SSE/events.
   useEffect(() => {
     if (!userId) return undefined;
 
     const initialFetchTimer = window.setTimeout(() => {
       void refreshCount();
-      void syncNotifications(filter, false);
     }, 0);
 
-    // Silent background sync interval (every 18s)
-    const syncTimer = window.setInterval(() => {
+    // Keep unread badge fresh (cheap count only). Do not sync the list here.
+    const countTimer = window.setInterval(() => {
       void refreshCount();
-      if (drawerOpen) {
-        void syncNotifications(filter, true);
-      }
-    }, 18_000);
+    }, 60_000);
 
-    // Sync on tab re-focus & online
     const onWindowFocus = () => {
       void refreshCount();
-      if (drawerOpen) void syncNotifications(filter, true);
     };
 
     const onOnline = () => {
       void refreshCount();
-      void syncNotifications(filter, true);
     };
 
     // External trigger to open drawer to a specific notification (e.g. from toast or app event)
@@ -837,7 +870,7 @@ const NotificationCenter = ({
     // External notification created (e.g., from reminder watcher)
     const onExternalNotificationCreated = () => {
       void refreshCount();
-      void syncNotifications(filter, true);
+      void syncNotifications({ silent: true });
     };
 
     window.addEventListener('focus', onWindowFocus);
@@ -847,13 +880,13 @@ const NotificationCenter = ({
 
     return () => {
       window.clearTimeout(initialFetchTimer);
-      window.clearInterval(syncTimer);
+      window.clearInterval(countTimer);
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('todo-open-notifications', onExternalOpen);
       window.removeEventListener('todo-notification-created', onExternalNotificationCreated);
     };
-  }, [userId, drawerOpen, filter, refreshCount, syncNotifications, openNotification]);
+  }, [userId, refreshCount, syncNotifications, openNotification]);
 
   // Translate list notifications on language change
   useEffect(() => {
@@ -956,19 +989,22 @@ const NotificationCenter = ({
   // Mark all notifications as read (Optimistic)
   const handleMarkAllRead = async () => {
     if (unreadCount === 0 || notifications.length === 0) return;
-    const previousNotifications = notifications;
+    const previousCollections = collections;
     const previousCount = unreadCount;
 
     // Optimistic update
-    setNotifications((items) => items.map((item) => ({ ...item, isRead: true })));
+    setCollections((current) => ({
+      all: current.all.map((item) => ({ ...item, isRead: true })),
+      trash: current.trash,
+    }));
     setUnreadCount(0);
 
     try {
       await markAllNotificationsRead();
-      toast.success(t.allMarkedRead || 'Đã đánh dấu tất cả thông báo là đã đọc');
+      toast.success(t.allMarkedRead);
     } catch {
       // Rollback on failure
-      setNotifications(previousNotifications);
+      setCollections(previousCollections);
       setUnreadCount(previousCount);
       toast.error(t.notificationReadError);
     }
@@ -979,8 +1015,27 @@ const NotificationCenter = ({
     const previousItem = notification;
     setActiveSwipeId(null);
 
-    // Optimistic removal from visible list
-    setNotifications((items) => items.filter((item) => item.id !== notification.id));
+    // Optimistic move between cached lists
+    setCollections((current) => {
+      const itemWithState =
+        action === 'trash'
+          ? { ...previousItem, deletedAt: new Date().toISOString() }
+          : action === 'restore'
+          ? { ...previousItem, deletedAt: null }
+          : previousItem;
+      return {
+        all:
+          action === 'restore'
+            ? [itemWithState, ...current.all.filter((item) => item.id !== notification.id)]
+            : current.all.filter((item) => item.id !== notification.id),
+        trash:
+          action === 'trash'
+            ? [itemWithState, ...current.trash.filter((item) => item.id !== notification.id)]
+            : action === 'restore' || action === 'permanent-delete'
+            ? current.trash.filter((item) => item.id !== notification.id)
+            : current.trash,
+      };
+    });
 
     if (!previousItem.isRead && (action === 'trash' || action === 'permanent-delete')) {
       setUnreadCount((count) => (typeof count === 'number' ? Math.max(0, count - 1) : count));
@@ -990,18 +1045,21 @@ const NotificationCenter = ({
       await updateNotificationState(notification.id, action);
 
       if (action === 'trash') {
-        toast.success(t.notificationMovedToTrash || 'Đã chuyển vào thùng rác', {
+        toast.success(t.notificationMovedToTrash, {
           className: 'rounded-3xl',
           action: {
-            label: t.undoAction || 'Hoàn tác',
+            label: t.undoAction,
             onClick: async () => {
               try {
                 await updateNotificationState(notification.id, 'restore');
-                setNotifications((items) => [previousItem, ...items]);
+                setCollections((current) => ({
+                  all: [previousItem, ...current.all.filter((item) => item.id !== previousItem.id)],
+                  trash: current.trash.filter((item) => item.id !== previousItem.id),
+                }));
                 if (!previousItem.isRead) {
                   setUnreadCount((c) => (typeof c === 'number' ? c + 1 : c));
                 }
-                toast.success(t.notificationRestored || 'Đã khôi phục thông báo');
+                toast.success(t.notificationRestored);
               } catch {
                 toast.error(t.notificationReadError);
               }
@@ -1009,17 +1067,24 @@ const NotificationCenter = ({
           },
         });
       } else if (action === 'restore') {
-        toast.success(t.notificationRestored || 'Đã khôi phục thông báo');
+        toast.success(t.notificationRestored);
       } else if (action === 'permanent-delete') {
-        toast.success(t.notificationDeletedPermanently || 'Đã xóa vĩnh viễn thông báo');
+        toast.success(t.notificationDeletedPermanently);
       }
 
       void refreshCount();
     } catch {
       // Rollback on failure
-      setNotifications((items) =>
-        items.some((item) => item.id === notification.id) ? items : [previousItem, ...items]
-      );
+      setCollections((current) => ({
+        all:
+          action === 'restore' && !current.all.some((item) => item.id === notification.id)
+            ? [previousItem, ...current.all]
+            : current.all,
+        trash:
+          action !== 'restore' && !current.trash.some((item) => item.id === notification.id)
+            ? [previousItem, ...current.trash]
+            : current.trash,
+      }));
       if (!previousItem.isRead && (action === 'trash' || action === 'permanent-delete')) {
         setUnreadCount((count) => (typeof count === 'number' ? count + 1 : count));
       }
@@ -1028,31 +1093,195 @@ const NotificationCenter = ({
   };
 
   const handleFilterChange = (newFilter) => {
+    if (newFilter === filter) return;
     setFilter(newFilter);
     setActiveSwipeId(null);
     setSearchQuery('');
-    void syncNotifications(newFilter, false);
+    listScrollRef.current?.scrollTo({ top: 0 });
   };
-
-  // Filter & client-side search logic
-  const filteredNotifications = useMemo(() => {
-    if (!searchQuery.trim()) return notifications;
-    const query = searchQuery.trim().toLowerCase();
-    return notifications.filter((item) => {
-      const title = (translatedNotifications[item.id]?.title || item.title || '').toLowerCase();
-      const content = (translatedNotifications[item.id]?.content || item.content || '').toLowerCase();
-      return title.includes(query) || content.includes(query);
-    });
-  }, [notifications, searchQuery, translatedNotifications]);
 
   const openDrawer = () => {
     setActiveSwipeId(null);
     setDrawerOpen(true);
-    if (drawerSyncTimer.current) window.clearTimeout(drawerSyncTimer.current);
-    drawerSyncTimer.current = window.setTimeout(() => {
-      drawerSyncTimer.current = null;
-      void syncNotifications(filter, false);
-    }, 260);
+  };
+
+  // Render one tab panel. All four panels sit side by side in a horizontal strip
+  // so switching tabs slides the strip instead of swapping two overlapping views.
+  const renderNotificationPanel = (panelFilter) => {
+    const panelNotifications = getPanelNotifications(panelFilter);
+
+    if (listLoading) {
+      return (
+        <div
+          className='flex min-h-56 flex-1 items-center justify-center text-violet-600 dark:text-violet-300'
+          aria-label={t.loading}
+        >
+          <LoaderCircle className='h-6 w-6 animate-spin' />
+          <span className='sr-only'>{t.loading}</span>
+        </div>
+      );
+    }
+
+    if (listError) {
+      return (
+        <div className='flex min-h-56 flex-1 flex-col items-center justify-center gap-3 text-center'>
+          <p className='text-sm text-rose-600 dark:text-rose-300'>{listError}</p>
+          <button
+            type='button'
+            onClick={() => void syncNotifications({ showLoading: !hasLoadedRef.current })}
+            className='min-h-10 rounded-3xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 shadow-xs hover:bg-slate-50 active:scale-95 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900'
+          >
+            {t.retry}
+          </button>
+        </div>
+      );
+    }
+
+    if (panelNotifications.length === 0) {
+      return (
+        <div className='flex min-h-56 flex-1 flex-col items-center justify-center px-6 text-center'>
+          <span className='mb-4 flex h-14 w-14 items-center justify-center rounded-3xl bg-violet-100/70 text-violet-600 shadow-inner dark:bg-violet-500/15 dark:text-violet-300'>
+            {searchQuery ? (
+              <Search className='h-6 w-6' />
+            ) : panelFilter === 'trash' ? (
+              <Trash2 className='h-6 w-6' />
+            ) : panelFilter === 'unread' ? (
+              <Check className='h-6 w-6' />
+            ) : panelFilter === 'task' ? (
+              <Clock className='h-6 w-6' />
+            ) : (
+              <Bell className='h-6 w-6' />
+            )}
+          </span>
+          <p className='text-sm font-semibold text-slate-700 dark:text-slate-200'>
+            {searchQuery
+              ? t.noMatchingNotifications || 'Không tìm thấy thông báo phù hợp.'
+              : panelFilter === 'task'
+              ? t.noTaskNotifications
+              : panelFilter === 'unread'
+              ? t.noNotifications
+              : panelFilter === 'trash'
+              ? t.trashEmpty || 'Thùng rác đang trống'
+              : t.noNotifications}
+          </p>
+          {searchQuery ? (
+            <button
+              type='button'
+              onClick={() => setSearchQuery('')}
+              className='mt-3 text-xs font-bold text-violet-600 hover:underline dark:text-violet-400'
+            >
+              {t.clearSearch}
+            </button>
+          ) : null}
+        </div>
+      );
+    }
+
+    return (
+      <ul className='space-y-2.5'>
+        <AnimatePresence initial={false}>
+          {panelNotifications.map((notification) => {
+            const isJustArrived = newArrivalIds.has(notification.id);
+            return (
+              <motion.li
+                key={notification.id}
+                initial={false}
+                animate={{ opacity: 1 }}
+                exit={{
+                  opacity: 0,
+                  height: 0,
+                  marginBottom: 0,
+                  transition: { duration: 0.22, ease: 'easeOut' },
+                }}
+                transition={{ duration: 0.22, ease: 'easeOut' }}
+                className='overflow-hidden'
+              >
+                <SwipeableNotificationCard
+                  notification={notification}
+                  filter={panelFilter}
+                  t={t}
+                  isActiveSwipe={activeSwipeId === notification.id}
+                  onSwipeStart={(id) => setActiveSwipeId(id)}
+                  onSwipeEnd={(id, hasOpen) => {
+                    setActiveSwipeId(hasOpen ? id : null);
+                  }}
+                  onAction={handleNotificationAction}
+                  onClick={() => void openNotification(notification.id)}
+                >
+                  <div
+                    className={`relative block w-full rounded-3xl border p-3.5 text-left transition-all duration-300 ease-out group-hover:border-violet-400/90 dark:group-hover:border-violet-400/60 ${
+                      isJustArrived
+                        ? 'ring-2 ring-violet-500/60 shadow-[0_0_24px_rgba(139,92,246,0.3)] '
+                        : ''
+                    } ${
+                      notification.isRead
+                        ? 'border-slate-200/80 bg-white text-slate-600 dark:border-white/[0.07] dark:bg-slate-900/90 dark:text-slate-400'
+                        : 'border-violet-200/90 bg-[linear-gradient(120deg,rgba(245,243,255,0.98),rgba(239,246,255,0.92))] text-slate-900 shadow-[0_8px_24px_rgba(124,58,237,0.08)] dark:border-violet-400/25 dark:bg-[linear-gradient(120deg,rgba(139,92,246,0.18),rgba(59,130,246,0.14))] dark:text-slate-100'
+                    }`}
+                  >
+                    <div className='flex items-start gap-3'>
+                      {/* Notification Type Icon / Avatar */}
+                      <div
+                        className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-3xl border shadow-xs ${
+                          notification.isRead
+                            ? 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-400'
+                            : 'border-violet-200 bg-white text-violet-700 shadow-violet-500/10 dark:border-violet-500/30 dark:bg-slate-800 dark:text-violet-300'
+                        }`}
+                      >
+                        <NotificationTypeIcon type={notification.type} />
+                      </div>
+
+                      <div className='min-w-0 flex-1'>
+                        <div className='flex items-center justify-between gap-1'>
+                          <div
+                            className={`truncate text-sm ${
+                              notification.isRead ? 'font-medium' : 'font-bold text-slate-950 dark:text-white'
+                            }`}
+                          >
+                            {translatedNotifications[notification.id]?.title ||
+                              notification.title}
+                          </div>
+
+                          {/* Unread Glowing Dot or New Badge */}
+                          {isJustArrived ? (
+                            <span className='shrink-0 rounded-3xl bg-violet-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white shadow-xs'>
+                              {t.newNotification}
+                            </span>
+                          ) : !notification.isRead ? (
+                            <span
+                              className='h-2.5 w-2.5 shrink-0 rounded-3xl bg-violet-600 shadow-xs shadow-violet-500/50 dark:bg-violet-400'
+                              aria-hidden='true'
+                            />
+                          ) : null}
+                        </div>
+
+                        {/* Content Preview */}
+                        <NotificationContentPreview
+                          html={
+                            translatedNotifications[notification.id]?.content ||
+                            notification.content
+                          }
+                        />
+
+                        {/* Footer: Time */}
+                        <div className='mt-2.5 flex items-center justify-between'>
+                          <span className='text-[11px] font-medium text-slate-400 dark:text-slate-500'>
+                            {formatNotificationTime(
+                              notification.createdAt || notification.deliveredAt,
+                              t
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </SwipeableNotificationCard>
+              </motion.li>
+            );
+          })}
+        </AnimatePresence>
+      </ul>
+    );
   };
 
   return (
@@ -1061,20 +1290,12 @@ const NotificationCenter = ({
       <motion.button
         ref={notificationButtonRef}
         type='button'
-        onClick={() => {
-          if (!navigationOpen) openDrawer();
-        }}
-        disabled={navigationOpen}
-        aria-disabled={navigationOpen}
+        onClick={openDrawer}
         aria-label={`${t.notifications}${
           unreadCount > 0 ? `, ${unreadCount} ${t.unreadNotifications.toLowerCase()}` : ''
         }`}
         whileTap={{ scale: 0.92 }}
-        className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-3xl border border-violet-300/70 bg-white/85 text-violet-700 shadow-md backdrop-blur-md transition-all duration-200 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-500/25 dark:border-violet-500/30 dark:bg-slate-900/85 dark:text-violet-200 ${
-          navigationOpen
-            ? 'cursor-not-allowed opacity-40'
-            : 'hover:bg-violet-50 hover:shadow-lg dark:hover:bg-violet-500/10'
-        }`}
+        className='relative flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-3xl border border-violet-300/70 bg-white/85 text-violet-700 shadow-md backdrop-blur-md transition-all duration-200 hover:bg-violet-50 hover:shadow-lg focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-500/25 dark:border-violet-500/30 dark:bg-slate-900/85 dark:text-violet-200 dark:hover:bg-violet-500/10'
       >
         <Bell className='h-5 w-5' />
         <AnimatePresence>
@@ -1104,6 +1325,7 @@ const NotificationCenter = ({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
+              transition={SIDEBAR_TRANSITION}
               className='fixed inset-0 z-[60] cursor-default bg-slate-950/50 backdrop-blur-none md:backdrop-blur-xs'
               onClick={() => {
                 setDrawerOpen(false);
@@ -1119,7 +1341,8 @@ const NotificationCenter = ({
               initial={false}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className='fixed inset-y-0 right-0 z-[61] flex w-[min(380px,94vw)] transform-gpu flex-col rounded-l-3xl border-l border-white/70 bg-[linear-gradient(155deg,#ffffff_0%,#f8f9ff_48%,#f1f5ff_100%)] shadow-[0_24px_80px_rgba(15,23,42,0.28)] will-change-transform dark:border-white/10 dark:bg-[linear-gradient(155deg,#111827_0%,#11152b_52%,#101b32_100%)]'
+              transition={SIDEBAR_TRANSITION}
+              className='fixed inset-y-0 right-0 z-[61] flex w-[min(380px,94vw)] transform-gpu flex-col overflow-hidden rounded-l-3xl border-l border-white/70 bg-[linear-gradient(155deg,#ffffff_0%,#f8f9ff_48%,#f1f5ff_100%)] shadow-[0_24px_80px_rgba(15,23,42,0.28)] will-change-transform dark:border-white/10 dark:bg-[linear-gradient(155deg,#111827_0%,#11152b_52%,#101b32_100%)]'
               style={{
                 x: drawerX,
                 paddingTop: 'env(safe-area-inset-top)',
@@ -1244,166 +1467,31 @@ const NotificationCenter = ({
                 ) : null}
               </div>
 
-              {/* Notifications List Area */}
+              {/* Notifications List Area — all tabs laid out side by side so switching
+                  slides the strip; current and empty-state panels share the same height. */}
               <div
-                className='sidebar-scrollbar min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.055),transparent_58%)] px-3 py-3 [overscroll-behavior:contain] dark:bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.10),transparent_58%)] sm:px-4'
+                ref={listScrollRef}
+                className='sidebar-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.055),transparent_58%)] [overscroll-behavior:contain] dark:bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.10),transparent_58%)]'
                 style={{ touchAction: 'pan-y' }}
               >
-                {initialLoading ? (
-                  <NotificationCardSkeleton />
-                ) : listError ? (
-                  <div className='flex min-h-48 flex-col items-center justify-center gap-3 text-center'>
-                    <p className='text-sm text-rose-600 dark:text-rose-300'>{listError}</p>
-                    <button
-                      type='button'
-                      onClick={() => void syncNotifications(filter, false)}
-                      className='min-h-10 rounded-3xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 shadow-xs hover:bg-slate-50 active:scale-95 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-900'
+                <motion.div
+                  initial={false}
+                  className='flex w-full'
+                  animate={{ x: `${-FILTER_ORDER.indexOf(filter) * 100}%` }}
+                  transition={SIDEBAR_TRANSITION}
+                >
+                  {FILTER_ORDER.map((panelFilter) => (
+                    <section
+                      key={panelFilter}
+                      aria-hidden={panelFilter !== filter}
+                      className={`flex w-full shrink-0 flex-col px-3 py-3 sm:px-4 ${
+                        panelFilter !== filter ? 'pointer-events-none' : ''
+                      }`}
                     >
-                      {t.retry}
-                    </button>
-                  </div>
-                ) : filteredNotifications.length === 0 ? (
-                  <div className='flex min-h-56 flex-col items-center justify-center px-6 text-center'>
-                    <span className='mb-4 flex h-14 w-14 items-center justify-center rounded-3xl bg-violet-100/70 text-violet-600 shadow-inner dark:bg-violet-500/15 dark:text-violet-300'>
-                      {searchQuery ? (
-                        <Search className='h-6 w-6' />
-                      ) : filter === 'trash' ? (
-                        <Trash2 className='h-6 w-6' />
-                      ) : filter === 'unread' ? (
-                        <Check className='h-6 w-6' />
-                      ) : filter === 'task' ? (
-                        <Clock className='h-6 w-6' />
-                      ) : (
-                        <Bell className='h-6 w-6' />
-                      )}
-                    </span>
-                    <p className='text-sm font-semibold text-slate-700 dark:text-slate-200'>
-                      {searchQuery
-                        ? t.noMatchingNotifications || 'Không tìm thấy thông báo phù hợp.'
-                        : filter === 'task'
-                        ? t.noTaskNotifications
-                        : filter === 'unread'
-                        ? t.noNotifications
-                        : filter === 'trash'
-                        ? t.trashEmpty || 'Thùng rác đang trống'
-                        : t.noNotifications}
-                    </p>
-                    {searchQuery ? (
-                      <button
-                        type='button'
-                        onClick={() => setSearchQuery('')}
-                        className='mt-3 text-xs font-bold text-violet-600 hover:underline dark:text-violet-400'
-                      >
-                        {language === 'vi' ? 'Xóa từ khóa tìm kiếm' : 'Clear search'}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : (
-                  <ul className='space-y-2.5'>
-                    <AnimatePresence initial={false}>
-                      {filteredNotifications.map((notification) => {
-                        const isJustArrived = newArrivalIds.has(notification.id);
-                        return (
-                          <motion.li
-                            key={notification.id}
-                            initial={isJustArrived ? { opacity: 0, y: -16, scale: 0.96 } : false}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{
-                              opacity: 0,
-                              x: -40,
-                              height: 0,
-                              marginBottom: 0,
-                              transition: { duration: 0.22, ease: 'easeOut' },
-                            }}
-                            transition={{ duration: 0.22, ease: 'easeOut' }}
-                            className='overflow-hidden'
-                          >
-                            <SwipeableNotificationCard
-                              notification={notification}
-                              filter={filter}
-                              language={language}
-                              isActiveSwipe={activeSwipeId === notification.id}
-                              onSwipeStart={(id) => setActiveSwipeId(id)}
-                              onSwipeEnd={(id, hasOpen) => {
-                                setActiveSwipeId(hasOpen ? id : null);
-                              }}
-                              onAction={handleNotificationAction}
-                              onClick={() => void openNotification(notification.id)}
-                            >
-                              <div
-                                className={`relative block w-full rounded-3xl border p-3.5 text-left transition-all duration-300 ease-out group-hover:border-violet-400/90 dark:group-hover:border-violet-400/60 ${
-                                  isJustArrived
-                                    ? 'ring-2 ring-violet-500/60 shadow-[0_0_24px_rgba(139,92,246,0.3)] '
-                                    : ''
-                                } ${
-                                  notification.isRead
-                                    ? 'border-slate-200/80 bg-white text-slate-600 dark:border-white/[0.07] dark:bg-slate-900/90 dark:text-slate-400'
-                                    : 'border-violet-200/90 bg-[linear-gradient(120deg,rgba(245,243,255,0.98),rgba(239,246,255,0.92))] text-slate-900 shadow-[0_8px_24px_rgba(124,58,237,0.08)] dark:border-violet-400/25 dark:bg-[linear-gradient(120deg,rgba(139,92,246,0.18),rgba(59,130,246,0.14))] dark:text-slate-100'
-                                }`}
-                              >
-                                <div className='flex items-start gap-3'>
-                                  {/* Notification Type Icon / Avatar */}
-                                  <div
-                                    className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-3xl border shadow-xs ${
-                                      notification.isRead
-                                        ? 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-400'
-                                        : 'border-violet-200 bg-white text-violet-700 shadow-violet-500/10 dark:border-violet-500/30 dark:bg-slate-800 dark:text-violet-300'
-                                    }`}
-                                  >
-                                    <NotificationTypeIcon type={notification.type} />
-                                  </div>
-
-                                  <div className='min-w-0 flex-1'>
-                                    <div className='flex items-center justify-between gap-1'>
-                                      <div
-                                        className={`truncate text-sm ${
-                                          notification.isRead ? 'font-medium' : 'font-bold text-slate-950 dark:text-white'
-                                        }`}
-                                      >
-                                        {translatedNotifications[notification.id]?.title ||
-                                          notification.title}
-                                      </div>
-
-                                      {/* Unread Glowing Dot or New Badge */}
-                                      {isJustArrived ? (
-                                        <span className='shrink-0 rounded-3xl bg-violet-600 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-white shadow-xs'>
-                                          {language === 'vi' ? 'Mới' : 'New'}
-                                        </span>
-                                      ) : !notification.isRead ? (
-                                        <span
-                                          className='h-2.5 w-2.5 shrink-0 rounded-3xl bg-violet-600 shadow-xs shadow-violet-500/50 dark:bg-violet-400'
-                                          aria-hidden='true'
-                                        />
-                                      ) : null}
-                                    </div>
-
-                                    {/* Content Preview */}
-                                    <NotificationContentPreview
-                                      html={
-                                        translatedNotifications[notification.id]?.content ||
-                                        notification.content
-                                      }
-                                    />
-
-                                    {/* Footer: Time */}
-                                    <div className='mt-2.5 flex items-center justify-between'>
-                                      <span className='text-[11px] font-medium text-slate-400 dark:text-slate-500'>
-                                        {formatNotificationTime(
-                                          notification.createdAt || notification.deliveredAt,
-                                          language
-                                        )}
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </SwipeableNotificationCard>
-                          </motion.li>
-                        );
-                      })}
-                    </AnimatePresence>
-                  </ul>
-                )}
+                      {renderNotificationPanel(panelFilter)}
+                    </section>
+                  ))}
+                </motion.div>
               </div>
             </motion.aside>
           </>
@@ -1452,7 +1540,7 @@ const NotificationCenter = ({
                     </span>
                     {detail?.createdAt ? (
                       <span className='text-xs text-slate-400 dark:text-slate-500'>
-                        {formatNotificationTime(detail.createdAt, language)}
+                        {formatNotificationTime(detail.createdAt, t)}
                       </span>
                     ) : null}
                   </div>
