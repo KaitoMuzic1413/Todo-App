@@ -7,7 +7,6 @@ import AddTask from '@/components/AddTask';
 import DateTimeFilter from '@/components/DateTimeFilter';
 import Footer from '@/components/Footer';
 import Header from '@/components/Header';
-import { LayoutShell } from '@/components/LayoutShell';
 import StatsAndFilters from '@/components/StatsAndFilters';
 import TaskList from '@/components/TaskList';
 import TaskListPagination from '@/components/TaskListPagination';
@@ -333,7 +332,7 @@ const HomePage = ({ contentType = 'task' }) => {
     try {
       await savePreferences(nextPreferences);
     } catch {
-      toast.error('Could not save your preferences.');
+      toast.error(t.preferencesSaveError);
     }
   };
 
@@ -380,7 +379,6 @@ const HomePage = ({ contentType = 'task' }) => {
   }
 
   return (
-    <LayoutShell>
       <div className='space-y-6'>
         <Header />
 
@@ -569,7 +567,6 @@ const HomePage = ({ contentType = 'task' }) => {
 
         <Footer />
       </div>
-    </LayoutShell>
   );
 };
 

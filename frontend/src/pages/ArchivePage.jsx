@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { AudioLines, Download, Check, FileArchive, FileText, Image, Minus, Pencil, Pin, Plus, Star, Trash2, Upload, Video, X } from 'lucide-react';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import StatsAndFilters from '@/components/StatsAndFilters';
@@ -17,10 +16,10 @@ const PAGE_SIZE = 5;
 const MAX_UPLOAD_SIZE = 10 * 1024 * 1024;
 
 const formatSize = (size = 0) => `${(size / 1024 / 1024).toFixed(2)} MB`;
-const formatUploadedAt = (value, language) => {
+const formatUploadedAt = (value, locale) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat(language === 'vi' ? 'vi-VN' : 'en-US', {
+  return new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
@@ -37,7 +36,7 @@ const typeLabel = (type, t) => ({
 })[type] || t.fileTypeOther;
 
 const ArchivePage = () => {
-  const { language, t, formatText } = useLanguage();
+  const { t, formatText } = useLanguage();
   const [attachments, setAttachments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -330,7 +329,6 @@ const ArchivePage = () => {
   const showTypeHeadings = visibleGroups.length > 1;
 
   return (
-    <LayoutShell>
       <div className='box-border w-full min-w-0 max-w-full space-y-6 overflow-x-hidden px-0'>
         <Header />
 
@@ -407,7 +405,7 @@ const ArchivePage = () => {
                       <div className='min-w-0 flex-1'>
                         <p title={titleOf(attachment)} className='line-clamp-2 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] text-sm font-medium text-slate-800 dark:text-slate-100'>{titleOf(attachment)}</p>
                         <p title={attachment.description || attachment.originalName} className='line-clamp-3 mt-1 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] text-xs text-slate-400'>{attachment.description || attachment.originalName}</p>
-                        <p className='mt-2 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-slate-400'>{t.uploadedLabel} {formatUploadedAt(attachment.createdAt, language)} · {formatSize(attachment.size)} · {kind === 'document' || kind === 'other' ? t.document : t.tapToView}{attachment.taskId ? ` · ${t.linkedTask}` : ''}</p>
+                        <p className='mt-2 max-w-full whitespace-normal break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-slate-400'>{t.uploadedLabel} {formatUploadedAt(attachment.createdAt, t.dateLocale)} · {formatSize(attachment.size)} · {kind === 'document' || kind === 'other' ? t.document : t.tapToView}{attachment.taskId ? ` · ${t.linkedTask}` : ''}</p>
                       </div>
                       <div className='flex shrink-0 flex-col gap-2 sm:flex-row sm:gap-1'>
                         <button type='button' onClick={(event) => { event.stopPropagation(); toggleAttachment(attachment, 'pinned'); }} className={attachment.pinned ? 'text-violet-600' : 'text-slate-400 hover:text-slate-600'} aria-label={t.pinFile} title={t.pinFile}>
@@ -692,7 +690,6 @@ const ArchivePage = () => {
 
         <Footer />
       </div>
-    </LayoutShell>
   );
 };
 

@@ -1,5 +1,6 @@
 import Task from '../models/Task.js';
 import { sendEmail } from './email.js';
+import { getDueTaskTranslations } from './dueTaskTranslations.js';
 
 const EMAIL_RETRY_DELAY_MS = 60 * 60 * 1000;
 
@@ -11,14 +12,14 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => (
   "'": '&#39;',
 }[character]));
 
-const formatDueDate = (date, timeZone, language) => {
+const formatDueDate = (date, timeZone, t) => {
   let validTimeZone = timeZone || 'UTC';
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: validTimeZone }).format(date);
   } catch {
     validTimeZone = 'UTC';
   }
-  return new Intl.DateTimeFormat(language === 'vi' ? 'vi-VN' : 'en-US', {
+  return new Intl.DateTimeFormat(t.dateLocale, {
     dateStyle: 'full',
     timeStyle: 'short',
     timeZone: validTimeZone,
@@ -56,14 +57,12 @@ export const runDueTaskEmailReminders = async (now = new Date()) => {
       );
       if (!claim) continue;
 
-      const language = task.userId.preferences?.language === 'vi' ? 'vi' : 'en';
+      const t = getDueTaskTranslations(task.userId.preferences?.language);
       const title = escapeHtml(task.title);
-      const dueDate = escapeHtml(formatDueDate(task.dueAt, task.timeZone, language));
+      const dueDate = escapeHtml(formatDueDate(task.dueAt, task.timeZone, t));
       const frontendUrl = process.env.FRONTEND_URL || 'https://todo-app.kaitomuzicvn.workers.dev';
-      const subject = language === 'vi' ? `Nhắc hạn công việc: ${task.title}` : `Task due within 24 hours: ${task.title}`;
-      const html = language === 'vi'
-        ? `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#1e293b"><h2>Công việc sắp đến hạn</h2><p><strong>${title}</strong></p><p>Hạn hoàn thành: ${dueDate}</p><p>Công việc sẽ đến hạn trong vòng 24 giờ tới.</p><p><a href="${frontendUrl}/calendar">Mở lịch</a></p></div>`
-        : `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#1e293b"><h2>Task due soon</h2><p><strong>${title}</strong></p><p>Due: ${dueDate}</p><p>This task is due within the next 24 hours.</p><p><a href="${frontendUrl}/calendar">Open calendar</a></p></div>`;
+      const subject = t.emailSubject.replace('{title}', task.title);
+      const html = `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#1e293b"><h2>${t.emailHeading}</h2><p><strong>${title}</strong></p><p>${t.emailDueLabel} ${dueDate}</p><p>${t.emailBody}</p><p><a href="${frontendUrl}/calendar">${t.emailCalendarLink}</a></p></div>`;
 
       try {
         await sendEmail({ to: task.userId.email, subject, html });

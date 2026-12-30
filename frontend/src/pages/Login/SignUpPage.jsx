@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, UserPlus, Mail, Lock, Eye, EyeOff, CheckCircle2, UserRound } from 'lucide-react';
 import { registerWithEmail } from '@/lib/api';
 import { useLanguage } from '@/lib/i18n';
@@ -8,8 +9,7 @@ import PolicyConsentModal from '@/components/PolicyConsentModal';
 
 const SignUpPage = () => {
   const navigate = useNavigate();
-  const { t, language } = useLanguage();
-  const isVietnamese = language === 'vi';
+  const { t } = useLanguage();
   const [email, setEmail] = useState(() => sessionStorage.getItem('todo-auth-email') || '');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -25,8 +25,14 @@ const SignUpPage = () => {
     return passwordRegex.test(pwd);
   };
 
+  const trimmedEmail = email.trim();
+  const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
+  // Only show the Sign Up button once email is valid (like sign in) and password has >= 8 characters.
+  const canShowSubmitButton = isValidEmail && password.length >= 8;
+
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (!canShowSubmitButton || isSubmitting || successMessage) return;
     setError('');
     setSuccessMessage('');
 
@@ -34,9 +40,6 @@ const SignUpPage = () => {
       setShowPolicyConsent(true);
       return;
     }
-
-    const trimmedEmail = email.trim();
-    const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
 
     if (!isValidEmail) {
       setError(t.invalidEmail || 'Invalid email address.');
@@ -162,14 +165,14 @@ const SignUpPage = () => {
           </label>
 
           <p className='text-center text-xs leading-6 text-slate-500 dark:text-slate-400'>
-            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'Chính sách quyền riêng tư' : 'Privacy Policy'}</Link>
+            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.privacyPolicy}</Link>
             {', '}
-            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'điều khoản sử dụng' : 'Terms of Use'}</Link>
-            {isVietnamese ? ' và ' : ' '}
-            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'chính sách cookie &amp; lưu trữ' : 'Cookie & Storage Policy'}</Link>
+            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.termsOfUse}</Link>
+            {t.policyAnd}
+            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.policyCookieLink}</Link>
           </p>
 
-          {error ? <p className='text-sm text-rose-500'>{error}</p> : null}
+          {error ? <p role='alert' className='text-sm text-rose-500'>{error}</p> : null}
 
           {successMessage ? (
             <div className='flex items-center gap-2 rounded-3xl bg-emerald-500/10 p-3 text-sm text-emerald-600 dark:text-emerald-400'>
@@ -178,18 +181,29 @@ const SignUpPage = () => {
             </div>
           ) : null}
 
-          <button
-            type='submit'
-            disabled={isSubmitting || Boolean(successMessage)}
-            className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition-transform hover:-translate-y-0.5 disabled:opacity-60 '
-          >
-            {isSubmitting
-              ? 'Creating account...'
-              : successMessage
-              ? 'Redirecting...'
-              : 'Sign Up'}
-            <ArrowRight className='h-4 w-4' />
-          </button>
+          <div className='min-h-11'>
+            <AnimatePresence initial={false}>
+              {canShowSubmitButton ? (
+                <motion.button
+                  key='signup-submit'
+                  type='submit'
+                  disabled={isSubmitting || Boolean(successMessage)}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' }}
+                  className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-accent transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60'
+                >
+                  {isSubmitting
+                    ? 'Creating account...'
+                    : successMessage
+                    ? 'Redirecting...'
+                    : 'Sign Up'}
+                  <ArrowRight className='h-4 w-4' />
+                </motion.button>
+              ) : null}
+            </AnimatePresence>
+          </div>
         </form>
 
         <div className='mt-6 text-center text-sm text-slate-500 dark:text-slate-400'>

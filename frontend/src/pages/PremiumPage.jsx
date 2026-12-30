@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Crown, Gift, KeyRound, LoaderCircle, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import { fetchPremiumStatus, redeemPremiumInvite } from '@/lib/api';
+import { useLanguage } from '@/lib/i18n';
 
 const formatDate = (value) => {
   if (!value) return 'No expiry';
@@ -29,6 +29,7 @@ const QuotaBar = ({ label, used, limit }) => {
 };
 
 const PremiumPage = () => {
+  const { t } = useLanguage();
   const [status, setStatus] = useState(null);
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(true);
@@ -40,7 +41,7 @@ const PremiumPage = () => {
       const { data } = await fetchPremiumStatus();
       setStatus(data);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not load your premium status.');
+      toast.error(error.response?.data?.message || t.premiumStatusLoadError);
     } finally {
       setLoading(false);
     }
@@ -49,7 +50,7 @@ const PremiumPage = () => {
   useEffect(() => {
     const timer = window.setTimeout(() => void loadStatus(), 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [t]);
 
   const premiumActive = Boolean(status?.premiumActive);
   const planLabel = premiumActive ? 'Premium' : 'Free';
@@ -70,16 +71,15 @@ const PremiumPage = () => {
       const { data } = await redeemPremiumInvite(normalized);
       setStatus(data.premium);
       setCode('');
-      toast.success(data.message || 'Premium activated successfully.');
+      toast.success(t.premiumActivated);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not redeem this invite code.');
+      toast.error(error.response?.data?.message || t.premiumInviteRedeemError);
     } finally {
       setRedeeming(false);
     }
   };
 
   return (
-    <LayoutShell>
       <div className='space-y-6'>
         <Header />
 
@@ -181,7 +181,6 @@ const PremiumPage = () => {
 
         <Footer />
       </div>
-    </LayoutShell>
   );
 };
 

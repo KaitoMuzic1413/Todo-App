@@ -157,7 +157,6 @@ const WeekDayColumn = memo(({
   movingTask,
   resizingTask,
   locale,
-  language,
   t,
   getTaskResizeEdgeAtPoint,
   beginTaskResize,
@@ -252,9 +251,7 @@ const WeekDayColumn = memo(({
             }}
             title={
               dayNote
-              || (language === 'vi'
-                ? 'Ô đã gộp — bấm để thêm công việc, chuột phải để mở menu'
-                : 'Merged cells — click to add a task, right-click for the menu')
+              || t.calendarMergedCellsHint
             }
             className='group absolute inset-x-1 z-[5] flex cursor-pointer select-none flex-col items-center justify-center gap-1.5 overflow-hidden rounded-3xl border border-violet-200/70 bg-violet-50/50 p-2 text-center opacity-60 transition-colors hover:bg-violet-100/60 dark:border-violet-300/70 dark:bg-violet-900/20 dark:hover:bg-violet-900/35'
           >
@@ -540,7 +537,6 @@ const WeekDayView = ({
   movingTask,
   resizingTask,
   locale,
-  language,
   t,
   getTaskResizeEdgeAtPoint,
   beginTaskResize,
@@ -649,12 +645,12 @@ const WeekDayView = ({
                   <button
                     type='button'
                     onClick={() => openNoteModal(date)}
-                    aria-label={language === 'vi' ? 'Thêm ghi chú' : 'Add note'}
-                    title={language === 'vi' ? 'Thêm ghi chú' : 'Add note'}
+                    aria-label={t.calendarAddNote}
+                    title={t.calendarAddNote}
                     className='flex w-full items-center justify-center gap-1 rounded-3xl border border-dashed border-slate-300/80 py-1 text-[11px] font-medium text-slate-400 transition hover:border-violet-400 hover:text-violet-600 dark:border-slate-500 dark:hover:border-violet-500'
                   >
                     <Plus className='h-3 w-3' />
-                    <span className='hidden sm:inline'>{language === 'vi' ? 'Ghi chú' : 'Add note'}</span>
+                    <span className='hidden sm:inline'>{t.calendarAddNote}</span>
                   </button>
                 )}
               </div>
@@ -697,7 +693,6 @@ const WeekDayView = ({
                   movingTask={movingTask?.dayIndex === dayIndex ? movingTask : null}
                   resizingTask={resizingTask?.dayIndex === dayIndex ? resizingTask : null}
                   locale={locale}
-                  language={language}
                   t={t}
                   getTaskResizeEdgeAtPoint={getTaskResizeEdgeAtPoint}
                   beginTaskResize={beginTaskResize}

@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Calendar as CalendarIcon } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import CalendarToolbar from '@/components/calendar/CalendarToolbar';
 import MonthView from '@/components/calendar/MonthView';
@@ -61,13 +60,13 @@ const getLocalTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const CalendarPage = () => {
   const navigate = useNavigate();
-  const { t, language, formatText } = useLanguage();
+  const { t, formatText } = useLanguage();
   const queryClient = useQueryClient();
   const [currentUser] = useState(getStoredUser);
 
   const [viewMode, setViewMode] = useState('week'); // 'month' | 'week' | 'day' | 'agenda'
   const [selectedDate, setSelectedDate] = useState(() => new Date());
-  const locale = language === 'vi' ? 'vi-VN' : 'en-US';
+  const locale = t.dateLocale;
 
   const scheduleTaskSelectId = useId();
   const scheduleStartTimeId = useId();
@@ -467,11 +466,11 @@ const CalendarPage = () => {
     mutationFn: ({ key, content }) => saveCalendarNote(key, content),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] });
-      toast.success(t.dayNoteSaved || 'Đã lưu ghi chú ngày');
+      toast.success(t.dayNoteSaved);
       setActiveModal(null);
     },
     onError: () => {
-      toast.error(t.calendarNoteSaveError || 'Không thể lưu ghi chú ngày');
+      toast.error(t.calendarNoteSaveError);
     },
   });
 
@@ -482,7 +481,7 @@ const CalendarPage = () => {
       queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] });
     },
     onError: () => {
-      toast.error(t.calendarNoteSaveError || 'Không thể lưu ghi chú ngày');
+      toast.error(t.calendarNoteSaveError);
     },
   });
 
@@ -579,17 +578,17 @@ const CalendarPage = () => {
           : variables.recurringUpdate
           ? t.recurrenceUpdated
           : variables.create
-          ? (language === 'vi' ? 'Đã tạo công việc trong lịch' : 'Task added to calendar')
+          ? t.calendarTaskAdded
           : variables.payload?.addCalendarOccurrence
           ? t.calendarOccurrenceAdded
-          : (language === 'vi' ? 'Đã cập nhật lịch công việc' : 'Schedule updated'));
+          : t.calendarScheduleUpdated);
       setActiveModal(null);
     },
     onError: () => {
       queryClient.invalidateQueries({ queryKey: ['tasks', currentUser?._id] });
       queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] });
       queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] });
-      toast.error(t.scheduleSaveError || 'Không thể lưu lịch');
+      toast.error(t.scheduleSaveError);
     },
   });
 
@@ -950,9 +949,7 @@ const CalendarPage = () => {
       } else if (response?.dropped) {
         movingTaskRef.current = null;
         setMovingTask(null);
-        toast.info(language === 'vi'
-          ? 'Task đã được bỏ khỏi lịch vì toàn bộ thời gian bị task khác chiếm.'
-          : 'The task was removed from the calendar because another task occupies its entire schedule.');
+        toast.info(t.calendarTaskRemovedForConflict);
       } else if (
         response?.placementSplit
         || response?.placementMerged
@@ -975,7 +972,6 @@ const CalendarPage = () => {
         error.response?.data?.message
         || error.message
         || t.scheduleSaveError
-        || 'Không thể lưu lịch'
       );
     },
   });
@@ -1635,9 +1631,9 @@ const CalendarPage = () => {
         queryClient.invalidateQueries({ queryKey: ['calendarTasks', currentUser?._id] }),
         queryClient.invalidateQueries({ queryKey: ['calendarNotes', currentUser?._id] }),
       ]);
-      toast.success(language === 'vi' ? 'Đã thay đổi kích thước công việc' : 'Task resized');
+      toast.success(t.calendarTaskResized);
     } catch (error) {
-      toast.error(error.response?.data?.message || t.scheduleSaveError || 'Không thể lưu lịch');
+      toast.error(error.response?.data?.message || t.scheduleSaveError);
     } finally {
       setResizingTask(null);
     }
@@ -1645,9 +1641,9 @@ const CalendarPage = () => {
     calendarDateKeys,
     calendarDays,
     currentUser,
-    language,
     queryClient,
     splitCalendarTasksAtRange,
+    t.calendarTaskResized,
     t.scheduleSaveError,
   ]);
 
@@ -1906,7 +1902,7 @@ const CalendarPage = () => {
           });
           await clearMergedCellRange();
         }],
-        { onSuccess: () => toast.success(t.taskUnmerged || 'Đã bỏ gộp các công việc.') }
+        { onSuccess: () => toast.success(t.taskUnmerged) }
       );
       setActiveModal(null);
       closeCellMenu();
@@ -1931,7 +1927,7 @@ const CalendarPage = () => {
         await clearMergedCellRange();
       }];
       selectionActionMutation.mutate(actions, {
-        onSuccess: () => toast.success(t.taskUnmerged || 'Đã bỏ gộp các công việc.'),
+        onSuccess: () => toast.success(t.taskUnmerged),
       });
       setActiveModal(null);
       closeCellMenu();
@@ -1952,7 +1948,7 @@ const CalendarPage = () => {
       await Promise.all(restoreActions.map((run) => run()));
       await clearMergedCellRange();
     }], {
-      onSuccess: () => toast.success(t.taskUnmerged || 'Đã bỏ gộp các công việc.'),
+      onSuccess: () => toast.success(t.taskUnmerged),
     });
     setActiveModal(null);
     closeCellMenu();
@@ -1961,7 +1957,7 @@ const CalendarPage = () => {
   const handleClearSelection = () => {
     if (!selectionRect) return;
     if (!selectionTasks.length) {
-      toast.info(t.selectionEmpty || 'Không có công việc trong vùng chọn');
+      toast.info(t.selectionEmpty);
       closeCellMenu();
       return;
     }
@@ -2004,7 +2000,7 @@ const CalendarPage = () => {
   const handleCopySelection = () => {
     const clipboard = buildCalendarClipboard('copy');
     if (!clipboard) {
-      toast.info(t.selectionEmpty || 'Không có công việc trong vùng chọn');
+      toast.info(t.selectionEmpty);
       closeCellMenu();
       return;
     }
@@ -2016,7 +2012,7 @@ const CalendarPage = () => {
   const handleCutSelection = () => {
     const clipboard = buildCalendarClipboard('cut');
     if (!clipboard) {
-      toast.info(t.selectionEmpty || 'Không có công việc trong vùng chọn');
+      toast.info(t.selectionEmpty);
       closeCellMenu();
       return;
     }
@@ -2040,7 +2036,7 @@ const CalendarPage = () => {
   const handlePasteSelection = () => {
     if (!selectionRect) return;
     if (!calendarClipboard?.items?.length) {
-      toast.info(t.clipboardEmpty || 'Bạn nên sao chép hoặc cắt công việc trước');
+      toast.info(t.clipboardEmpty);
       closeCellMenu();
       return;
     }
@@ -2208,9 +2204,7 @@ const CalendarPage = () => {
         if (placedCount) {
           toast.success(formatText('selectionPasted', { count: placedCount }));
         } else {
-          toast.info(language === 'vi'
-            ? 'Không còn phần thời gian trống để dán task.'
-            : 'There is no free time left to paste the task.');
+          toast.info(t.calendarNoFreeTimeForPaste);
         }
       },
     });
@@ -2316,7 +2310,7 @@ const CalendarPage = () => {
               || merge.endHour !== selectionRect.endHour
           ),
         },
-        { onSuccess: () => toast.success(t.mergeUnmerged || 'Đã bỏ gộp các ô đã chọn.') }
+        { onSuccess: () => toast.success(t.mergeUnmerged) }
       );
       closeCellMenu();
       return;
@@ -2416,7 +2410,7 @@ const CalendarPage = () => {
         {
           onSuccess: () => {
             if (!selectionTasks.length) {
-              toast.success(t.mergeCellsDone || 'Đã gộp các ô đã chọn.');
+              toast.success(t.mergeCellsDone);
             }
           },
         }
@@ -2727,9 +2721,7 @@ const CalendarPage = () => {
     e.preventDefault();
     if (!activeModal?.date) return;
     if (!notesReady) {
-      toast.error(language === 'vi'
-        ? 'Ghi chú chưa tải xong. Vui lòng thử lại.'
-        : 'Notes are still loading. Please try again.');
+      toast.error(t.calendarNotesLoading);
       return;
     }
     const key = dateKey(activeModal.date);
@@ -2739,9 +2731,7 @@ const CalendarPage = () => {
   const handleDeleteNote = () => {
     if (!activeModal?.date) return;
     if (!notesReady) {
-      toast.error(language === 'vi'
-        ? 'Ghi chú chưa tải xong. Vui lòng thử lại.'
-        : 'Notes are still loading. Please try again.');
+      toast.error(t.calendarNotesLoading);
       return;
     }
     const key = dateKey(activeModal.date);
@@ -2781,15 +2771,15 @@ const CalendarPage = () => {
     const newTitle = taskScheduleForm.newTitle.trim().slice(0, TASK_TITLE_MAX_LENGTH);
 
     if (isNewTask && !newTitle) {
-      toast.error(t.newTaskTitleRequired || 'Vui lòng nhập tên công việc mới');
+      toast.error(t.newTaskTitleRequired);
       return;
     }
     if (!isNewTask && !taskScheduleForm.taskId) {
-      toast.error(language === 'vi' ? 'Vui lòng chọn công việc' : 'Please select a task');
+      toast.error(t.calendarSelectTask);
       return;
     }
     if (addTaskOccurrence && !selectedScheduleTask) {
-      toast.error(t.scheduleSaveError || 'Không thể lưu lịch');
+      toast.error(t.scheduleSaveError);
       return;
     }
 
@@ -2797,20 +2787,16 @@ const CalendarPage = () => {
     const dueAt = taskScheduleForm.dueAt ? new Date(taskScheduleForm.dueAt).toISOString() : null;
 
     if (startAt && dueAt && new Date(dueAt) <= new Date(startAt)) {
-      toast.error(t.scheduleRangeInvalid || 'Giờ kết thúc phải sau giờ bắt đầu');
+      toast.error(t.scheduleRangeInvalid);
       return;
     }
     if (taskScheduleForm.recurrence && !startAt) {
-      toast.error(language === 'vi'
-        ? 'Chọn giờ bắt đầu để tạo chuỗi lặp.'
-        : 'Choose a start time for the recurring series.');
+      toast.error(t.calendarRecurringStartRequired);
       return;
     }
 
     if (!isNewTask && !startAt && !dueAt) {
-      toast.error(language === 'vi'
-        ? 'Vui lòng chọn giờ, hoặc dùng nút Xóa lịch để bỏ lịch.'
-        : 'Choose a time, or use Clear schedule to unschedule this task.');
+      toast.error(t.calendarChooseTimeOrClear);
       return;
     }
 
@@ -2929,7 +2915,7 @@ const CalendarPage = () => {
   if (!currentUser?._id) return null;
 
   return (
-    <LayoutShell>
+    <>
       <div className='space-y-5 pb-12'>
         <Header />
 
@@ -2947,7 +2933,8 @@ const CalendarPage = () => {
           setSelectedDate={setSelectedDate}
           viewMode={viewMode}
           setViewMode={setViewMode}
-          language={language}
+          calendarAgendaView={t.calendarAgendaView}
+          calendarCreateAction={t.calendarCreateAction}
           monthView={t.monthView}
           weekView={t.weekView}
           dayView={t.dayView}
@@ -2987,7 +2974,6 @@ const CalendarPage = () => {
             calendarNotes={calendarNotesQuery.data}
             currentDayKey={currentDayKey}
             locale={locale}
-            language={language}
             t={t}
             openNoteModal={openNoteModal}
             openTaskScheduleModal={openTaskScheduleModal}
@@ -3006,7 +2992,6 @@ const CalendarPage = () => {
             movingTask={movingTask}
             resizingTask={resizingTask}
             locale={locale}
-            language={language}
             t={t}
             getTaskResizeEdgeAtPoint={getTaskResizeEdgeAtPoint}
             beginTaskResize={beginTaskResize}
@@ -3030,7 +3015,6 @@ const CalendarPage = () => {
             calendarNotes={calendarNotesQuery.data}
             currentDayKey={currentDayKey}
             locale={locale}
-            language={language}
             t={t}
             openNoteModal={openNoteModal}
             openTaskScheduleModal={openTaskScheduleModal}
@@ -3041,7 +3025,6 @@ const CalendarPage = () => {
           unscheduledTasks={unscheduledTasks}
           selectedDate={selectedDate}
           openTaskScheduleModal={openTaskScheduleModal}
-          language={language}
           t={t}
         />
       </div>
@@ -3054,7 +3037,6 @@ const CalendarPage = () => {
         menuTop={menuTop}
         selectionSummary={selectionSummary}
         t={t}
-        language={language}
         isFullDaySelection={isFullDaySelection}
         canUnmergeSelection={canUnmergeSelection}
         mergeActionDisabled={mergeActionDisabled}
@@ -3076,7 +3058,6 @@ const CalendarPage = () => {
         previewMergedEntries={previewMergedEntries}
         allTasks={allTasks}
         locale={locale}
-        language={language}
         t={t}
         formatText={formatText}
         noteInput={noteInput}
@@ -3101,7 +3082,7 @@ const CalendarPage = () => {
         handleSaveSchedule={handleSaveSchedule}
         scheduleMutation={scheduleMutation}
       />
-    </LayoutShell>
+    </>
   );
 };
 

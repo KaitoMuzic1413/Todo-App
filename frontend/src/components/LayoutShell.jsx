@@ -1,18 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, animate, motion, useMotionValue } from 'framer-motion';
-import { ChevronLeft, Archive, BarChart3, CalendarDays, ClipboardList, FileText, Mail, Timer, X, Home, Trash2, Menu } from 'lucide-react';
+import {
+  Archive,
+  BarChart3,
+  CalendarDays,
+  ClipboardList,
+  Cookie,
+  FileText,
+  Globe,
+  Home,
+  Mail,
+  Moon,
+  ShieldCheck,
+  SunMedium,
+  Timer,
+  Trash2,
+} from 'lucide-react';
 import { useLanguage } from '@/lib/i18n';
+import { hasActiveAuthenticatedSession } from '@/lib/authSession';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
 import useScrollLock from '@/hooks/useScrollLock';
+import { useSidebarSwipe } from '@/hooks/useSidebarSwipe';
+import { BRAND_TRANSITION, COLLAPSED_SIDEBAR_WIDTH, SIDEBAR_TRANSITION, getExpandedSidebarWidth } from '@/lib/motionTransitions';
+import AppSidebar, { SidebarAccountButton, SidebarNavButton, SidebarTooltip } from '@/components/AppSidebar';
+import { useSidebarTooltip } from '@/hooks/useSidebarTooltip';
 import NotificationCenter from '@/components/NotificationCenter';
 
-const SIDEBAR_WIDTH = 320;
-const SIDEBAR_TRANSITION = { duration: 0.24, ease: [0.2, 0.8, 0.2, 1] };
-const SIDEBAR_TRANSITION_MS = SIDEBAR_TRANSITION.duration * 1000;
-const getSidebarWidth = () => typeof window === 'undefined'
-  ? SIDEBAR_WIDTH
-  : Math.min(SIDEBAR_WIDTH, window.innerWidth * 0.88);
+const AUTH_PAGE_PATHS = ['/signin', '/signup', '/forgot-password', '/reset-password', '/verify-email'];
 
 const getStoredUser = () => {
   if (typeof window === 'undefined') return null;
@@ -25,36 +40,71 @@ const getStoredUser = () => {
   }
 };
 
+const NAV_ICONS = {
+  '/about': Mail,
+  '/home': Home,
+  '/notes': FileText,
+  '/lists': ClipboardList,
+  '/archive': Archive,
+  '/calendar': CalendarDays,
+  '/dashboard': BarChart3,
+  '/focus': Timer,
+  '/trash': Trash2,
+};
+
+const DefaultGuestAvatar = () => (
+  <svg viewBox='0 0 40 40' className='h-full w-full bg-slate-200 dark:bg-slate-700' aria-hidden='true'>
+    <circle cx='20' cy='15' r='6.5' fill='white' />
+    <path d='M6.5 40c.9-8.6 6.3-13.5 13.5-13.5s12.6 4.9 13.5 13.5H6.5Z' fill='white' />
+  </svg>
+);
+
+// Single persistent shell mounted around <Routes> in App.jsx. The sidebar frame,
+// open/collapsed state, brand header and account footer never unmount on route
+// changes; only the menu items morph in place (icons in collapsed mode, icons +
+// labels in open mode) while page content transitions below it.
 export function LayoutShell({ children, hideAccountPanel = false }) {
-  const { setLanguage, t } = useLanguage();
+  const { setLanguage, toggleLanguage, t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
+  const { pathname } = location;
 
-  const [darkMode] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return localStorage.getItem('todo-theme') !== 'light';
-  });
-  const [localAccent] = useState(() => (
-    ['violet', 'rose', 'emerald', 'amber', 'cyan', 'fuchsia'].includes(localStorage.getItem('todo-accent'))
-      ? localStorage.getItem('todo-accent')
-      : 'violet'
-  ));
-
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [localDarkModeOverride, setLocalDarkModeOverride] = useState(null);
+  // Default open on desktop so entering the app shows the expanded sidebar right
+  // away (no open animation on first paint). Compact viewports keep the drawer
+  // closed by default so it never covers content or locks scroll on arrival.
+  const [isOpen, setIsOpen] = useState(
+    () => typeof window === 'undefined' || window.innerWidth >= 1024
+  );
   const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
-  const navigationTimer = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isCompactViewport, setIsCompactViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 1024
   );
-  const sidebarX = useMotionValue(-getSidebarWidth());
-  useScrollLock(isCompactViewport && (isSidebarOpen || isDragging));
+  const [viewportWidth, setViewportWidth] = useState(
+    () => typeof window === 'undefined' ? 1280 : window.innerWidth
+  );
+  const sidebarWidth = useMotionValue(
+    typeof window !== 'undefined' && window.innerWidth < 1024
+      ? COLLAPSED_SIDEBAR_WIDTH
+      : getExpandedSidebarWidth(typeof window === 'undefined' ? 1280 : window.innerWidth)
+  );
+  const shellRef = useRef(null);
+  useScrollLock(isCompactViewport && (isOpen || isDragging));
 
   const [currentUser, setCurrentUser] = useState(getStoredUser);
   const { preferences, hasLoadedPreferences } = useUserPreferences(currentUser?._id);
-  const effectiveDarkMode = hasLoadedPreferences ? preferences.theme === 'dark' : darkMode;
+  const { tooltip: hoverTooltip, showTooltip, hideTooltip } = useSidebarTooltip(isOpen);
+
+  const isAuthenticated = hasActiveAuthenticatedSession();
+  const isAuthSidebar = AUTH_PAGE_PATHS.includes(pathname) || !isAuthenticated;
+  const storedDarkMode = typeof window === 'undefined' || localStorage.getItem('todo-theme') !== 'light';
+  const darkMode = isAuthSidebar
+    ? (localDarkModeOverride !== null ? localDarkModeOverride === 'dark' : storedDarkMode)
+    : (hasLoadedPreferences ? preferences.theme === 'dark' : storedDarkMode);
+
   const renderedChildren = typeof children === 'function'
-    ? children({ openSidebar: () => setIsSidebarOpen(true) })
+    ? children({ openSidebar: () => setIsOpen(true) })
     : children;
 
   useEffect(() => {
@@ -63,13 +113,97 @@ export function LayoutShell({ children, hideAccountPanel = false }) {
     return () => window.removeEventListener('todo-auth-changed', syncUser);
   }, []);
 
-  const shellRef = useRef(null);
-  const touchStartX = useRef(0);
-  const touchStartY = useRef(0);
-  const startOffset = useRef(-getSidebarWidth());
-  const currentOffset = useRef(-getSidebarWidth());
-  const isEligibleSwipe = useRef(false);
-  const isHorizontalSwipe = useRef(false);
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('todo-theme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
+
+  useEffect(() => {
+    if (hasLoadedPreferences && !isAuthSidebar) setLanguage(preferences.language);
+  }, [hasLoadedPreferences, isAuthSidebar, preferences.language, setLanguage]);
+
+  useEffect(() => {
+    if (isAuthSidebar) {
+      document.documentElement.dataset.accent = 'violet';
+    } else if (hasLoadedPreferences) {
+      document.documentElement.dataset.accent = preferences.accent;
+    } else {
+      document.documentElement.dataset.accent = localStorage.getItem('todo-accent') || 'violet';
+    }
+  }, [isAuthSidebar, hasLoadedPreferences, preferences.accent, pathname]);
+
+  useEffect(() => {
+    if (!['/signin', '/signup'].includes(pathname)) return undefined;
+
+    const preventPageWheel = (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-policy-scroll-area], [data-sidebar-scroll-area]')) return;
+      event.preventDefault();
+    };
+
+    document.addEventListener('wheel', preventPageWheel, { capture: true, passive: false });
+    return () => document.removeEventListener('wheel', preventPageWheel, true);
+  }, [pathname]);
+
+  useEffect(() => {
+    hideTooltip();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+
+  useEffect(() => {
+    if (isDragging) return undefined;
+    const target = isOpen ? getExpandedSidebarWidth(viewportWidth) : COLLAPSED_SIDEBAR_WIDTH;
+    const controls = animate(sidebarWidth, target, {
+      ...SIDEBAR_TRANSITION,
+      delay: isOpen ? 0 : BRAND_TRANSITION.duration,
+    });
+    return () => controls.stop();
+  }, [isOpen, isDragging, sidebarWidth, viewportWidth]);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 1023px)');
+    const syncViewport = () => {
+      setIsCompactViewport(mediaQuery.matches);
+      setViewportWidth(window.innerWidth);
+      if (mediaQuery.matches) setIsOpen(false);
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    mediaQuery.addEventListener('change', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      mediaQuery.removeEventListener('change', syncViewport);
+    };
+  }, []);
+
+  const handleNotificationDrawerChange = useCallback((open) => {
+    setIsNotificationDrawerOpen(open);
+    if (open && typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
+      setIsOpen(false);
+    }
+  }, []);
+
+  useSidebarSwipe({
+    shellRef,
+    sidebarWidth,
+    isOpen,
+    onOpenChange: setIsOpen,
+    setIsDragging,
+    disabled: isNotificationDrawerOpen && !isAuthSidebar,
+    viewportWidth,
+  });
+
+  // Navigation keeps the sidebar fixed and preserves its open/collapsed state.
+  const handleNavClick = (to) => {
+    hideTooltip();
+    if (location.pathname !== to) navigate(to);
+  };
+
+  const openSignIn = () => {
+    hideTooltip();
+    if (location.pathname !== '/signin') navigate('/signin');
+    if (isCompactViewport) setIsOpen(false);
+  };
 
   const navItems = [
     { name: t.contact, to: '/about' },
@@ -82,307 +216,203 @@ export function LayoutShell({ children, hideAccountPanel = false }) {
       { name: t.productivityDashboard, to: '/dashboard' },
       { name: t.focusMode, to: '/focus' },
       { name: t.trash, to: '/trash' },
-    ] : [])
+    ] : []),
   ];
 
-  const handleNavClick = (to) => {
-    if (navigationTimer.current) {
-      window.clearTimeout(navigationTimer.current);
-      navigationTimer.current = null;
-    }
+  const themeLabel = darkMode ? t.lightMode : t.darkMode;
+  const languageLabel = `${t.language}: ${t.currentLanguageName}`;
+  const signInLabel = t.signIn || 'Sign in';
+  const guestAvatarLabel = `${signInLabel}: unknown`;
 
-    if (location.pathname === to) {
-      setIsSidebarOpen(false);
-      return;
-    }
+  const policies = [
+    { to: '/policies/privacy', label: t.privacyPolicy, icon: ShieldCheck, iconKey: 'policy-shield' },
+    { to: '/policies/terms', label: t.termsOfUse, icon: FileText, iconKey: 'policy-file' },
+    { to: '/policies/cookies', label: t.cookiePolicy, icon: Cookie, iconKey: 'policy-cookie' },
+  ];
 
-    setIsSidebarOpen(false);
+  // Both guest and app menus use 40px rows in one 8px-gap list, so slot indices
+  // 0..6 occupy identical coordinates in both modes (including collapsed mode).
+  // Keying rows by slot index lets each icon morph straight into the next icon
+  // in place instead of the whole sidebar tearing down and rebuilding.
+  const guestSlots = [
+    {
+      type: 'nav',
+      icon: Mail,
+      iconKey: 'mail',
+      label: t.contact,
+      tooltipLabel: t.contact,
+      isActive: pathname === '/about',
+      onClick: () => handleNavClick('/about'),
+    },
+    {
+      type: 'nav',
+      icon: darkMode ? SunMedium : Moon,
+      iconKey: darkMode ? 'sun-medium' : 'moon',
+      label: themeLabel,
+      tooltipLabel: themeLabel,
+      isActive: false,
+      onClick: () => { hideTooltip(); setLocalDarkModeOverride(!darkMode); },
+    },
+    {
+      type: 'nav',
+      icon: Globe,
+      iconKey: 'globe',
+      label: languageLabel,
+      tooltipLabel: languageLabel,
+      isActive: false,
+      onClick: () => { hideTooltip(); toggleLanguage(); },
+    },
+    { type: 'header', label: t.publicPolicies },
+    ...policies.map((policy) => ({
+      type: 'nav',
+      icon: policy.icon,
+      iconKey: policy.iconKey,
+      label: policy.label,
+      tooltipLabel: policy.label,
+      isActive: pathname === policy.to,
+      onClick: () => handleNavClick(policy.to),
+    })),
+  ];
 
-    navigationTimer.current = window.setTimeout(() => {
-      navigate(to);
-      navigationTimer.current = null;
-    }, SIDEBAR_TRANSITION_MS);
-  };
+  const appSlots = navItems.map((item) => ({
+    type: 'nav',
+    icon: NAV_ICONS[item.to],
+    iconKey: item.to,
+    label: item.name,
+    tooltipLabel: item.name,
+    isActive: pathname === item.to,
+    onClick: () => handleNavClick(item.to),
+  }));
 
-  useEffect(() => () => {
-    if (navigationTimer.current) {
-      window.clearTimeout(navigationTimer.current);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isDragging) return undefined;
-    if (!isSidebarOpen) {
-      sidebarX.set(-getSidebarWidth());
-      return undefined;
-    }
-    const controls = animate(sidebarX, 0, SIDEBAR_TRANSITION);
-    return () => controls.stop();
-  }, [isSidebarOpen, isDragging, sidebarX]);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia('(max-width: 1023px)');
-    const syncViewport = () => setIsCompactViewport(mediaQuery.matches);
-    syncViewport();
-    mediaQuery.addEventListener('change', syncViewport);
-    return () => mediaQuery.removeEventListener('change', syncViewport);
-  }, []);
-
-  useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return undefined;
-
-    const handleTouchStart = (event) => {
-      const touchX = event.touches[0].clientX;
-      const touchY = event.touches[0].clientY;
-
-      // Navigation drawer gestures are disabled while notifications are open
-      // or when the gesture begins inside the calendar time grid.
-      if (isNotificationDrawerOpen || event.target?.closest?.('[data-calendar-gesture-zone]')) {
-        isEligibleSwipe.current = false;
-        return;
-      }
-      // Accept horizontal gestures that begin anywhere in the app, not only at the screen edge.
-      isEligibleSwipe.current = true;
-      isHorizontalSwipe.current = false;
-      touchStartX.current = touchX;
-      touchStartY.current = touchY;
-      startOffset.current = isSidebarOpen ? 0 : -getSidebarWidth();
-      currentOffset.current = startOffset.current;
-    };
-
-    const handleTouchMove = (event) => {
-      if (!isEligibleSwipe.current) return;
-
-      const currentX = event.touches[0].clientX;
-      const currentY = event.touches[0].clientY;
-
-      const deltaX = currentX - touchStartX.current;
-      const deltaY = currentY - touchStartY.current;
-
-      if (!isHorizontalSwipe.current) {
-        if (Math.abs(deltaY) > Math.abs(deltaX) && Math.abs(deltaY) > 6) {
-          isEligibleSwipe.current = false;
-          return;
-        }
-
-        if (Math.abs(deltaX) <= 6) return;
-        if ((!isSidebarOpen && deltaX < 0) || (isSidebarOpen && deltaX > 0)) {
-          isEligibleSwipe.current = false;
-          return;
-        }
-        isHorizontalSwipe.current = true;
-        setIsDragging(true);
-        if (!isSidebarOpen) setIsSidebarOpen(true);
-      }
-
-      if (event.cancelable) {
-        event.preventDefault();
-      }
-
-      let nextOffset = startOffset.current + deltaX;
-      const sidebarWidth = getSidebarWidth();
-
-      if (nextOffset < -sidebarWidth) nextOffset = -sidebarWidth;
-      if (nextOffset > 0) nextOffset = 0;
-
-      currentOffset.current = nextOffset;
-      sidebarX.set(nextOffset);
-    };
-
-    const handleTouchEnd = () => {
-      if (!isEligibleSwipe.current || !isHorizontalSwipe.current) return;
-
-      setIsDragging(false);
-      isEligibleSwipe.current = false;
-
-      const sidebarWidth = getSidebarWidth();
-      const shouldRemainOpen = isSidebarOpen
-        ? currentOffset.current > -sidebarWidth * 0.3
-        : currentOffset.current > -sidebarWidth * 0.7;
-
-      if (shouldRemainOpen) {
-        setIsSidebarOpen(true);
-      } else {
-        setIsSidebarOpen(false);
-      }
-      setIsDragging(false);
-    };
-
-    shell.addEventListener('touchstart', handleTouchStart, { passive: true });
-    shell.addEventListener('touchmove', handleTouchMove, { passive: false });
-    shell.addEventListener('touchend', handleTouchEnd, { passive: true });
-    shell.addEventListener('touchcancel', handleTouchEnd, { passive: true });
-
-    return () => {
-      shell.removeEventListener('touchstart', handleTouchStart);
-      shell.removeEventListener('touchmove', handleTouchMove);
-      shell.removeEventListener('touchend', handleTouchEnd);
-      shell.removeEventListener('touchcancel', handleTouchEnd);
-    };
-  }, [isSidebarOpen, isNotificationDrawerOpen, sidebarX]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', effectiveDarkMode);
-    localStorage.setItem('todo-theme', effectiveDarkMode ? 'dark' : 'light');
-  }, [effectiveDarkMode]);
-
-  useEffect(() => {
-    if (!hasLoadedPreferences) return;
-
-    document.documentElement.dataset.accent = preferences.accent;
-    setLanguage(preferences.language);
-  }, [hasLoadedPreferences, preferences.theme, preferences.accent, preferences.language, setLanguage]);
-
-  useEffect(() => {
-    if (hasLoadedPreferences) return;
-    document.documentElement.dataset.accent = localAccent;
-  }, [hasLoadedPreferences, localAccent]);
+  const slots = isAuthSidebar ? guestSlots : appSlots;
 
   const userEmail = currentUser?.email || '';
   const displayName = currentUser?.name?.trim() || userEmail;
   const userInitial = displayName ? displayName.slice(0, 2).toUpperCase() : 'G';
+  const avatarLabel = `${t.settings}${displayName ? `: ${displayName}` : ''}`;
+  const showFooter = isAuthSidebar || (!hideAccountPanel && Boolean(currentUser));
+  const isGuestFooter = isAuthSidebar || !currentUser;
 
   return (
     <div ref={shellRef} className='min-h-screen overflow-x-hidden bg-[#f5f7fb] text-slate-900 transition-colors duration-500 dark:bg-[#172136] dark:text-slate-50'>
-      <div className={`fixed left-0 top-0 z-40 m-3 flex items-center gap-2 transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] ${isSidebarOpen ? 'pointer-events-none opacity-0' : 'opacity-100'}`} style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-        <button
-          type='button'
-          onClick={() => { if (!isNotificationDrawerOpen) setIsSidebarOpen(true); }}
-          className={`flex h-12 w-12 items-center justify-center rounded-3xl border border-violet-300/70 bg-white/85 text-violet-700 shadow-md backdrop-blur-md transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-500/25 dark:border-violet-500/30 dark:bg-slate-900/85 dark:text-violet-200 ${isNotificationDrawerOpen ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:bg-violet-50 dark:hover:bg-violet-500/10'}`}
-          aria-label={t.openNavigation || 'Open navigation'}
-          disabled={isNotificationDrawerOpen}
-          aria-disabled={isNotificationDrawerOpen}
-        >
-          <Menu className='h-5 w-5 text-slate-700 dark:text-slate-200' />
-        </button>
-      </div>
-      {currentUser?._id ? (
+      {!isAuthSidebar && currentUser?._id ? (
         <div
-          className={`fixed right-0 top-0 m-3 transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] ${isSidebarOpen ? 'z-40 opacity-45 hover:opacity-100 focus-within:opacity-100 max-lg:pointer-events-none max-lg:invisible' : 'visible z-40 opacity-100'}`}
+          className='fixed right-0 top-0 z-50 m-3'
           style={{ paddingTop: 'env(safe-area-inset-top)' }}
         >
-          <NotificationCenter userId={currentUser._id} navigationOpen={isSidebarOpen} onDrawerOpenChange={setIsNotificationDrawerOpen} />
+          <NotificationCenter
+            key={currentUser._id}
+            userId={currentUser._id}
+            navigationOpen={isOpen}
+            onDrawerOpenChange={handleNotificationDrawerChange}
+          />
         </div>
       ) : null}
 
-      <AnimatePresence>
-        {isSidebarOpen && (
-          <>
+      <AppSidebar
+        open={isOpen}
+        onOpenChange={setIsOpen}
+        width={sidebarWidth}
+        isDragging={isDragging}
+        compactViewport={isCompactViewport}
+        viewportWidth={viewportWidth}
+        onMouseLeave={hideTooltip}
+        onToggleHover={hideTooltip}
+        ariaLabel={t.openNavigation || 'Navigation'}
+        toggleLabel={isOpen ? 'Collapse sidebar' : (t.openNavigation || 'Open navigation')}
+        brandSubtitle={t.productivityHub}
+        footer={showFooter ? (
+          <SidebarAccountButton
+            open={isOpen}
+            width={sidebarWidth}
+            name={isGuestFooter ? 'unknown' : displayName}
+            subtitle={isGuestFooter ? signInLabel : t.settings}
+            avatar={isGuestFooter ? <DefaultGuestAvatar /> : undefined}
+            avatarKey={isGuestFooter ? 'guest-default' : undefined}
+            avatarUrl={isGuestFooter ? undefined : currentUser.avatarUrl}
+            fallback={isGuestFooter ? undefined : userInitial}
+            isActive={!isGuestFooter && pathname === '/settings'}
+            ariaLabel={isGuestFooter ? guestAvatarLabel : avatarLabel}
+            onClick={isGuestFooter ? openSignIn : () => { hideTooltip(); handleNavClick('/settings'); }}
+            onMouseEnter={(event) => showTooltip(event, isGuestFooter ? guestAvatarLabel : avatarLabel, true)}
+            onMouseLeave={hideTooltip}
+            onFocus={(event) => showTooltip(event, isGuestFooter ? guestAvatarLabel : avatarLabel, true)}
+            onBlur={hideTooltip}
+          />
+        ) : null}
+      >
+        <AnimatePresence initial={false} mode='popLayout'>
+          {slots.map((slot, index) => (
             <motion.div
-              key='backdrop'
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
+              // Intentionally keyed by slot position so each row morphs in place.
+              key={index}
+              layout
+              initial={{ opacity: 0, y: 16, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -12, scale: 0.92 }}
               transition={SIDEBAR_TRANSITION}
-              className='fixed inset-0 z-20 bg-slate-950/40 backdrop-blur-none md:backdrop-blur-xs lg:hidden'
-              onClick={() => setIsSidebarOpen(false)}
-              aria-hidden='true'
-            />
-
-            <motion.aside
-              key='sidebar'
-              initial={false}
-              exit={{ x: -getSidebarWidth(), opacity: 0 }}
-              transition={SIDEBAR_TRANSITION}
-              className='fixed left-0 top-0 z-30 flex h-[100dvh] min-h-0 w-[min(320px,88vw)] flex-col overflow-hidden rounded-r-3xl border-r border-slate-200/80 bg-white/95 dark:border-slate-800 dark:bg-slate-950/95 md:bg-white/80 md:backdrop-blur-xl md:dark:bg-slate-950/80'
-              style={{ x: sidebarX, touchAction: 'none' }}
+              className='relative h-10'
             >
-              <div className='flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/60 p-4 dark:border-slate-800 dark:bg-slate-950/60'>
-                <div className='flex items-center gap-3 rounded-3xl border border-violet-200/80 bg-violet-50/70 px-3 py-3 shadow-sm dark:border-violet-500/20 dark:bg-violet-500/10'>
-                  <span draggable={false} onDragStart={(event) => event.preventDefault()} className='select-none rounded-2xl bg-gradient-to-br from-violet-400 via-violet-600 to-violet-800 p-[2px] shadow-md shadow-violet-500/20'>
-                    <img src='/Logo.jpg' alt='Redhat logo' draggable={false} onDragStart={(event) => event.preventDefault()} className='pointer-events-none h-12 w-12 select-none rounded-[14px] border border-white/70 object-cover [-webkit-touch-callout:none] [-webkit-user-drag:none] dark:border-slate-900' />
-                  </span>
-                  <div className='min-w-0'>
-                    <p className='truncate text-xl font-bold tracking-tight text-slate-900 dark:text-white'>Redhat</p>
-                    <p className='text-xs text-slate-500 dark:text-slate-400'>{t.productivityHub}</p>
-                  </div>
-                </div>
-
-                <button
-                  type='button'
-                  onClick={() => setIsSidebarOpen(false)}
-                  className='flex h-9 w-9 cursor-pointer items-center justify-center rounded-3xl border border-violet-300/70 bg-white text-violet-700 shadow-sm transition hover:bg-violet-50 dark:border-violet-500/30 dark:bg-slate-900 dark:text-violet-200 dark:hover:bg-violet-500/10 lg:hidden'
-                  aria-label='Close sidebar'
-                >
-                  <X className='h-4 w-4' />
-                </button>
-
-                <button
-                  type='button'
-                  onClick={() => setIsSidebarOpen(false)}
-                  className='hidden h-9 w-9 cursor-pointer items-center justify-center rounded-3xl border border-violet-300/70 bg-white text-violet-700 shadow-sm transition hover:bg-violet-50 dark:border-violet-500/30 dark:bg-slate-900 dark:text-violet-200 dark:hover:bg-violet-500/10 lg:flex'
-                  aria-label='Collapse sidebar'
-                >
-                  <ChevronLeft className='h-4 w-4' />
-                </button>
-              </div>
-
-              <div className='sidebar-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-5 [overscroll-behavior:contain]' style={{ touchAction: 'pan-y' }}>
-                <nav className='space-y-2'>
-                  {navItems.map((item) => {
-                    const isActive = location.pathname === item.to;
-                    return (
-                      <button
-                        key={item.to}
-                        type='button'
-                        onClick={() => handleNavClick(item.to)}
-                        className={`flex w-full cursor-pointer items-center justify-between rounded-3xl px-3 py-2.5 text-sm font-medium transition-colors ${
-                          isActive
-                            ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-200'
-                            : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900'
-                        }`}
-                      >
-                        <span className='flex items-center gap-2'>
-                          {item.to === '/home' ? <Home className='h-4 w-4' /> : null}
-                          {item.to === '/dashboard' ? <BarChart3 className='h-4 w-4' /> : null}
-                          {item.to === '/calendar' ? <CalendarDays className='h-4 w-4' /> : null}
-                          {item.to === '/focus' ? <Timer className='h-4 w-4' /> : null}
-                          {item.to === '/lists' ? <ClipboardList className='h-4 w-4' /> : null}
-                          {item.to === '/notes' ? <FileText className='h-4 w-4' /> : null}
-                          {item.to === '/archive' ? <Archive className='h-4 w-4' /> : null}
-                          {item.to === '/trash' ? <Trash2 className='h-4 w-4' /> : null}
-                          {item.to === '/about' ? <Mail className='h-4 w-4' /> : null}
-                          <span>{item.name}</span>
-                        </span>
-                        <span className='text-xs text-slate-400'>→</span>
-                      </button>
-                    );
-                  })}
-
-                </nav>
-              </div>
-
-              {!hideAccountPanel && currentUser ? (
-                <div className='mt-auto flex shrink-0 justify-end px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3'>
-                  <button
-                    type='button'
-                    onClick={() => handleNavClick('/settings')}
-                    title={t.settings}
-                    aria-label={t.settings}
-                    className={`group flex h-12 w-12 cursor-pointer items-center justify-center overflow-hidden rounded-2xl transition hover:opacity-75 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-500/30 ${location.pathname === '/settings' ? 'ring-2 ring-violet-500/70' : ''}`}
+              <AnimatePresence initial={false}>
+                {slot.type === 'header' ? (
+                  <motion.div
+                    key='policies-header'
+                    initial={{ opacity: 0, filter: 'blur(4px)' }}
+                    animate={{ opacity: 1, filter: 'blur(0px)' }}
+                    exit={{ opacity: 0, filter: 'blur(4px)' }}
+                    transition={SIDEBAR_TRANSITION}
+                    className='absolute inset-0'
                   >
-                    {currentUser.avatarUrl ? (
-                      <img src={currentUser.avatarUrl} alt='' draggable={false} onDragStart={(event) => event.preventDefault()} className='pointer-events-none h-full w-full select-none object-cover transition-opacity group-hover:opacity-60 [-webkit-touch-callout:none] [-webkit-user-drag:none]' />
-                    ) : (
-                      <span className='flex h-full w-full items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-500 text-sm font-bold text-white transition-opacity group-hover:opacity-60'>
-                        {userInitial}
-                      </span>
-                    )}
-                  </button>
-                </div>
-              ) : null}
+                    <motion.p
+                      aria-hidden={!isOpen}
+                      initial={false}
+                      animate={{ opacity: isOpen ? 1 : 0, x: isOpen ? 0 : -8 }}
+                      transition={SIDEBAR_TRANSITION}
+                      className='pointer-events-none flex h-10 items-center overflow-hidden whitespace-nowrap border-t border-slate-200 px-3 pt-1 text-xs font-semibold uppercase tracking-wide text-slate-400 dark:border-slate-800'
+                    >
+                      {slot.label}
+                    </motion.p>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key='nav-button'
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.24 }}
+                    className='absolute inset-0'
+                  >
+                    <SidebarNavButton
+                      open={isOpen}
+                      isActive={slot.isActive}
+                      icon={slot.icon}
+                      iconKey={slot.iconKey}
+                      label={slot.label}
+                      onClick={slot.onClick}
+                      onMouseEnter={(event) => showTooltip(event, slot.tooltipLabel, true)}
+                      onMouseLeave={hideTooltip}
+                      onFocus={(event) => showTooltip(event, slot.tooltipLabel, true)}
+                      onBlur={hideTooltip}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </AppSidebar>
 
-            </motion.aside>
-          </>
-        )}
-      </AnimatePresence>
+      <motion.main
+        style={{
+          marginLeft: isCompactViewport ? 0 : sidebarWidth,
+          paddingLeft: isCompactViewport && !isAuthSidebar ? COLLAPSED_SIDEBAR_WIDTH : 0,
+        }}
+        className='relative min-h-screen min-w-0'
+      >
+        {renderedChildren}
+      </motion.main>
 
-      <main className={`min-h-screen transition-all duration-[240ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] ${isSidebarOpen ? 'lg:ml-[320px]' : 'lg:ml-0'}`}>
-        <div className='mx-auto max-w-6xl px-4 pb-8 sm:px-6' style={{ paddingTop: 'calc(5rem + env(safe-area-inset-top))' }}>
-          {renderedChildren}
-        </div>
-      </main>
+      <SidebarTooltip tooltip={hoverTooltip} />
     </div>
   );
 }

@@ -6,11 +6,10 @@ import { TASK_TITLE_MAX_LENGTH } from '@/lib/utils';
 
 const MAX_TASKS_PER_PAGE = 5;
 
-const formatTaskCreatedAt = (value, language) => {
+const formatTaskCreatedAt = (value, locale) => {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const locale = language === 'vi' ? 'vi-VN' : 'en-US';
   return date.toLocaleString(locale, {
     day: '2-digit',
     month: '2-digit',
@@ -53,7 +52,7 @@ const TaskList = ({
   viewMode = 'list',
   compact = false,
 }) => {
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
   const [editingTaskId, setEditingTaskId] = useState(null);
   const [draftValue, setDraftValue] = useState('');
 
@@ -205,9 +204,9 @@ const TaskList = ({
                   const done = task.status === 'complete';
                   const isEditing = editingTaskId === task._id;
                   const isSelected = selectedTaskIds.includes(task._id);
-                  const createdDateStr = formatTaskCreatedAt(task.createdAt, language);
+                  const createdDateStr = formatTaskCreatedAt(task.createdAt, t.dateLocale);
                   const scheduledAt = task.startAt || task.dueAt;
-                  const scheduledDateStr = formatTaskCreatedAt(scheduledAt, language);
+                  const scheduledDateStr = formatTaskCreatedAt(scheduledAt, t.dateLocale);
 
                   return (
                     <motion.div

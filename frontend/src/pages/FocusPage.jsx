@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Check, Pause, Play, RotateCcw, Timer } from 'lucide-react';
 import { toast } from 'sonner';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import SelectMenu from '@/components/ui/select-menu';
 import { fetchActiveFocusSession, fetchFocusSummary, fetchTasks, startFocusSession, updateFocusSession } from '@/lib/api';
@@ -294,7 +293,6 @@ const FocusPage = () => {
   const isWorking = actionMutation.isPending || startMutation.isPending;
 
   return (
-    <LayoutShell>
       <div className='mx-auto max-w-3xl space-y-5'>
         <Header />
         <header className='flex items-center gap-3'>
@@ -394,7 +392,6 @@ const FocusPage = () => {
           </div>
         </section>
       </div>
-    </LayoutShell>
   );
 };
 

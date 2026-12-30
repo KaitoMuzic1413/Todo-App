@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Eye, EyeOff, Mail } from 'lucide-react';
 import { forgotPassword, resetPassword, verifyResetOtp } from '@/lib/api';
 import AuthLayout from '@/components/AuthLayout';
@@ -39,10 +40,18 @@ const ForgotPasswordPage = () => {
     input.setSelectionRange(end, end);
   }, [showNewPassword, codeVerified, passwordReset]);
 
+  const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  // Show each step's action button only when its required fields are valid.
+  const canShowSubmitButton = !codeSent
+    ? isEmailValid
+    : !codeVerified
+      ? otp.trim().length === 6
+      : newPassword.length >= 8 && (!changeName || Boolean(name.trim()));
+
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
 
-    if (loading) return;
+    if (loading || !canShowSubmitButton) return;
 
     setError('');
     setMessage('');
@@ -210,18 +219,29 @@ const ForgotPasswordPage = () => {
             </div>
           ) : null}
 
-          {error ? <p className='text-sm text-rose-500'>{error}</p> : null}
+          {error ? <p role='alert' className='text-sm text-rose-500'>{error}</p> : null}
           {message ? (
             <p className='text-sm text-emerald-500'>{message}</p>
           ) : null}
 
-          <button
-            type='submit'
-            disabled={loading}
-            className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60'
-          >
-            {loading ? (!codeSent ? 'Sending...' : codeVerified ? 'Updating...' : 'Verifying...') : (!codeSent ? 'Send Verification Code' : codeVerified ? 'Reset Password' : 'Verify Code')}
-          </button>
+          <div className='min-h-11'>
+            <AnimatePresence initial={false} mode='wait'>
+              {canShowSubmitButton ? (
+                <motion.button
+                  key={!codeSent ? 'send-code-submit' : codeVerified ? 'reset-password-submit' : 'verify-code-submit'}
+                  type='submit'
+                  disabled={loading}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' }}
+                  className='inline-flex w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-r from-violet-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg transition-transform hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60'
+                >
+                  {loading ? (!codeSent ? 'Sending...' : codeVerified ? 'Updating...' : 'Verifying...') : (!codeSent ? 'Send Verification Code' : codeVerified ? 'Reset Password' : 'Verify Code')}
+                </motion.button>
+              ) : null}
+            </AnimatePresence>
+          </div>
         </form>
         ) : null}
 

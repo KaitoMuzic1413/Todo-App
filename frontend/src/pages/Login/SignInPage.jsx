@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLanguage } from '@/lib/i18n';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowRight, LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-react';
@@ -8,11 +8,11 @@ import PolicyConsentModal from '@/components/PolicyConsentModal';
 
 const SignInPage = () => {
   const navigate = useNavigate();
-  const { language } = useLanguage();
-  const isVietnamese = language === 'vi';
+  const { t } = useLanguage();
   const [email, setEmail] = useState(() => sessionStorage.getItem('todo-auth-email') || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const emailInputRef = useRef(null);
   const passwordInputRef = useRef(null);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -20,6 +20,45 @@ const SignInPage = () => {
   const [showPolicyModal, setShowPolicyModal] = useState(false);
   const [pendingLoginResponse, setPendingLoginResponse] = useState(null);
   const isFormValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && password.length > 0;
+
+  // Browsers and password managers often autofill on page load without firing
+  // React's onChange. Keep React state in sync with the DOM so Sign In is enabled
+  // right away, without requiring a click into the password field.
+  useEffect(() => {
+    const syncAutofilledValues = () => {
+      const emailValue = emailInputRef.current?.value ?? '';
+      const passwordValue = passwordInputRef.current?.value ?? '';
+      setEmail((current) => {
+        if (current === emailValue) return current;
+        sessionStorage.setItem('todo-auth-email', emailValue);
+        return emailValue;
+      });
+      setPassword((current) => (current === passwordValue ? current : passwordValue));
+    };
+
+    const frameId = requestAnimationFrame(syncAutofilledValues);
+    const pollId = window.setInterval(syncAutofilledValues, 250);
+    const stopId = window.setTimeout(() => window.clearInterval(pollId), 10000);
+    const inputs = [emailInputRef.current, passwordInputRef.current].filter(Boolean);
+    inputs.forEach((input) => {
+      input.addEventListener('change', syncAutofilledValues);
+      input.addEventListener('animationstart', syncAutofilledValues);
+    });
+    window.addEventListener('pageshow', syncAutofilledValues);
+    window.addEventListener('focus', syncAutofilledValues);
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      window.clearInterval(pollId);
+      window.clearTimeout(stopId);
+      inputs.forEach((input) => {
+        input.removeEventListener('change', syncAutofilledValues);
+        input.removeEventListener('animationstart', syncAutofilledValues);
+      });
+      window.removeEventListener('pageshow', syncAutofilledValues);
+      window.removeEventListener('focus', syncAutofilledValues);
+    };
+  }, []);
 
   const completeLogin = (res) => {
     const rawUser = res.data?.user || res.data;
@@ -124,6 +163,7 @@ const SignInPage = () => {
             <div className='relative mt-2'>
               <Mail className='absolute left-3.5 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400' />
               <input
+                ref={emailInputRef}
                 type='email'
                 value={email}
                 onChange={(e) => {
@@ -181,11 +221,11 @@ const SignInPage = () => {
           </div>
 
           <p className='text-center text-xs leading-6 text-slate-500 dark:text-slate-400'>
-            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'Chính sách quyền riêng tư' : 'Privacy Policy'}</Link>
+            <Link to='/policies/privacy' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.privacyPolicy}</Link>
             {', '}
-            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'điều khoản sử dụng' : 'Terms of Use'}</Link>
-            {isVietnamese ? ' và ' : ' '}
-            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{isVietnamese ? 'chính sách cookie &amp; lưu trữ' : 'Cookie & Storage Policy'}</Link>
+            <Link to='/policies/terms' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.termsOfUse}</Link>
+            {t.policyAnd}
+            <Link to='/policies/cookies' className='font-medium text-violet-600 underline underline-offset-2 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300'>{t.policyCookieLink}</Link>
           </p>
 
           <button

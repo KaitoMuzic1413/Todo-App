@@ -27,7 +27,6 @@ const MonthView = ({
   calendarNotes,
   currentDayKey,
   locale,
-  language,
   t,
   openNoteModal,
   openTaskScheduleModal,
@@ -94,7 +93,7 @@ const MonthView = ({
                     openTaskScheduleModal(date);
                   }}
                   className='hidden h-6 w-6 items-center justify-center rounded-3xl text-slate-400 hover:bg-violet-100 hover:text-violet-700 group-hover:flex dark:hover:bg-violet-900/50 dark:hover:text-violet-300'
-                  title={language === 'vi' ? 'Lên lịch công việc' : 'Schedule task'}
+                  title={t.scheduleTask}
                 >
                   <Plus className='h-3.5 w-3.5' />
                 </button>
@@ -144,7 +143,7 @@ const MonthView = ({
 
               {dayTasks.length > (dayNote ? 2 : 3) ? (
                 <p className='px-1 text-[10px] font-bold text-violet-600 dark:text-violet-400'>
-                  +{dayTasks.length - (dayNote ? 2 : 3)} {language === 'vi' ? 'mục khác' : 'more'}
+                  +{dayTasks.length - (dayNote ? 2 : 3)} {t.calendarMoreItems}
                 </p>
               ) : null}
             </div>

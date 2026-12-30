@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LayoutShell } from '@/components/LayoutShell';
 import Header from '@/components/Header';
 import {
   clearTrash,
@@ -36,7 +35,7 @@ const getStoredUser = () => {
 
 const TrashPage = () => {
   const navigate = useNavigate();
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
   const [currentUser, setCurrentUser] = useState(getStoredUser);
   const [tasks, setTasks] = useState([]);
   const [attachments, setAttachments] = useState([]);
@@ -222,8 +221,7 @@ const TrashPage = () => {
     const date = new Date(dateString);
     if (Number.isNaN(date.getTime())) return '';
 
-    const locale = language === 'vi' ? 'vi-VN' : 'en-US';
-    return date.toLocaleDateString(locale, {
+    return date.toLocaleDateString(t.dateLocale, {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -237,7 +235,6 @@ const TrashPage = () => {
   const attachmentGroups = groupAttachmentsByType(attachments);
 
   return (
-    <LayoutShell>
       <div className='space-y-6'>
         <Header />
         <header className='flex flex-col gap-4 rounded-3xl border border-slate-200/80 bg-white/80 p-6 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/70'>
@@ -500,7 +497,6 @@ const TrashPage = () => {
           />
         </div>
       </div>
-    </LayoutShell>
   );
 };
 

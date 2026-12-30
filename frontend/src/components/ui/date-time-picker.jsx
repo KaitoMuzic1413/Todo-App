@@ -32,8 +32,8 @@ const DateTimePicker = ({
   contentClassName,
   disabled = false,
 }) => {
-  const { language, t } = useLanguage();
-  const locale = language === 'vi' ? 'vi-VN' : 'en-US';
+  const { t } = useLanguage();
+  const locale = t.dateLocale;
   const [open, setOpen] = useState(false);
   const triggerRef = useRef(null);
   const [hour, setHour] = useState(9);
@@ -213,7 +213,7 @@ const DateTimePicker = ({
               className='flex items-center gap-1 rounded-3xl px-2 py-1.5 text-[11px] font-bold text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/30'
             >
               <X className='h-3 w-3' />
-              {language === 'vi' ? 'Xóa' : 'Clear'}
+              {t.clear}
             </button>
           ) : null}
         </div>

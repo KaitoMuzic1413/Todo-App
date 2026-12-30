@@ -1,7 +1,8 @@
-import { ArrowUpRight, Code2, Download, GraduationCap, Heart, Laptop2, Mail, MessageSquareText, Phone, Terminal } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Code2, Download, GraduationCap, Heart, Laptop2, Mail, MessageSquareText, Phone, Terminal } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import Header from '@/components/Header';
-import { LayoutShell } from '@/components/LayoutShell';
 import { useLanguage } from '@/lib/i18n';
+import { hasActiveAuthenticatedSession } from '@/lib/authSession';
 import { GITHUB_RELEASES_URL } from '@/lib/desktopReleases';
 
 const contactMethods = [
@@ -18,10 +19,17 @@ const skillGroups = [
 
 const AboutPage = () => {
   const { t } = useLanguage();
+  const isSignedIn = hasActiveAuthenticatedSession();
 
   return (
-    <LayoutShell hideAccountPanel={false}>
       <div className='space-y-8'>
+        {!isSignedIn ? (
+          <div className='flex justify-end pt-14 sm:pt-0'>
+            <Link to='/signin' className='inline-flex items-center gap-2 text-sm font-semibold text-violet-600 hover:underline dark:text-violet-400'>
+              <ArrowLeft className='h-4 w-4' /> {t.backToSignIn}
+            </Link>
+          </div>
+        ) : null}
         <Header />
 
         <section className='rounded-3xl border border-slate-200/80 bg-white/80 p-6 shadow-[0_20px_60px_rgba(15,23,42,0.08)] backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/70'>
@@ -111,7 +119,6 @@ const AboutPage = () => {
           <footer className='border-t border-slate-200/80 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400'>© 2026 Redhat Todo App</footer>
         </section>
       </div>
-    </LayoutShell>
   );
 };
 
